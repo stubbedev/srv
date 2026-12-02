@@ -27,8 +27,8 @@
             );
           };
 
-          # go-sum: 3c191d7d19b6f27af64e59a91342894c31dd2a0fcbb9dba930934df8e64dfd0e
-          vendorHash = "sha256-RtvqGCLvp7cuf2sBl6jSHhko3vzpyCd8K/663tPiD3w=";
+          # go-sum: 84a30835fa2fd58d53f87bfc7c4bf22c9b2adbaaa85eb38f7ddb3aaad36e6765
+          vendorHash = "sha256-6DbCMrBwWR8xA3Mr+ptKnTO/A2itnh/K9gB7X8qPnaE=";
 
           ldflags = [
             "-s"
