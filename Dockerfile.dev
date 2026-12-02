@@ -28,7 +28,7 @@ COPY --from=dockercli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/
 RUN apt-get update \
  && apt-get install -y --no-install-recommends sudo podman ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
- && GOBIN=/usr/local/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 \
+ && GOBIN=/usr/local/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 \
  && useradd -m -u 1000 dev \
  && echo 'dev ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/dev \
  && chmod 440 /etc/sudoers.d/dev

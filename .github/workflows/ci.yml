@@ -40,7 +40,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           persist-credentials: true
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -51,7 +51,7 @@ jobs:
       - name: golangci-lint --fix (pass 1)
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.14.0
+          version: v2.15.0
           args: --fix
         continue-on-error: true
 
@@ -62,7 +62,7 @@ jobs:
       - name: golangci-lint --fix (pass 2)
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.14.0
+          version: v2.15.0
           args: --fix
         continue-on-error: true
 
@@ -111,7 +111,7 @@ jobs:
           # can't fail at checkout when auto-merge deletes the branch mid-run.
           ref: ${{ needs.autofix.outputs.pushed_sha || github.sha }}
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -166,7 +166,7 @@ jobs:
           # Immutable SHA, not the branch name — survives a mid-run branch delete.
           ref: ${{ needs.autofix.outputs.pushed_sha || github.sha }}
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -174,7 +174,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.14.0
+          version: v2.15.0
 
   nix:
     needs: autofix
@@ -192,7 +192,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
-      - uses: DeterminateSystems/nix-installer-action@v22
+      - uses: DeterminateSystems/nix-installer-action@v23
       - uses: stubbedev/xilo@v2
         with:
           url: https://xilos.dev
