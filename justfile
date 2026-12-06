@@ -20,9 +20,9 @@ default:
 dev-up:
     #!/usr/bin/env bash
     set -euo pipefail
+    # Docker creates a missing bind source root-owned; create the caches as the login user first.
+    mkdir -p "$HOME/go/pkg/mod" "$HOME/.cache/go-build"
     docker compose --profile dev up -d --build
-    # Fresh cache volumes start root-owned; the in-container user is uid 1000.
-    docker compose --profile dev exec -u root dev chown -R 1000:1000 /gocache
 
 dev-down:
     docker compose --profile dev down

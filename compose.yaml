@@ -16,16 +16,14 @@ services:
     command: sleep infinity
     volumes:
       - .:/work
-      # Share the host module cache; uid 1000 in the container matches the
-      # host login that owns it, so writes stay consistent both ways.
+      # Share the host module and build caches; uid 1000 in the container
+      # matches the host login that owns them, so writes stay consistent both
+      # ways and the host's cache pruning bounds them.
       - ${HOME}/go/pkg/mod:/go/pkg/mod
-      - srv-gocache:/gocache
+      - ${HOME}/.cache/go-build:/gocache
       # Drive the host engine from inside the container. The e2e suite does
       # not run here: e2e/run.sh starts it with host networking and path
       # parity, which this service lacks.
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       GOCACHE: /gocache
-
-volumes:
-  srv-gocache:
