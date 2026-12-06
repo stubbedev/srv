@@ -190,6 +190,7 @@ func (d *Daemon) Run() error {
 	// sidecar. Re-render them natively and remove the hop, best-effort, once
 	// per daemon start; failures are logged and the next start retries.
 	d.reconcileFallbacks()
+	d.startResolutionRefresh()
 
 	// Daemon-served routes are rendered by this binary's rules (the compress
 	// middleware, the embedded server's address); re-render them once per
@@ -207,11 +208,14 @@ func (d *Daemon) Run() error {
 }
 
 // reconcileFallbacks brings proxy fallback renderings up to date (see
-// proxy.ReconcileFallbacks). Never fails the daemon: warnings land in the log.
-func (d *Daemon) reconcileFallbacks() {
-	for _, w := range proxy.ReconcileFallbacks(d.cfg) {
+// proxy.ReconcileFallbacks) and reports whether every proxy reconciled.
+// Never fails the daemon: warnings land in the log.
+func (d *Daemon) reconcileFallbacks() bool {
+	warnings := proxy.ReconcileFallbacks(d.cfg)
+	for _, w := range warnings {
 		d.log("Fallback reconcile: %s", w)
 	}
+	return len(warnings) == 0
 }
 
 // rerenderDaemonRoutes force-reloads every daemon-served site. Best-effort:

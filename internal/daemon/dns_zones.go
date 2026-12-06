@@ -109,10 +109,12 @@ func (d *Daemon) dnsZoneLoop(w *fsnotify.Watcher) {
 // pushes it into the running embedded server. On an input failure the
 // previous snapshot stays installed: a broken or half-written input must not
 // blank DNS, and the next change (or file fallback reload) converges.
-func (d *Daemon) refreshDNSZones() {
+// Reports whether the snapshot is complete — every input read and every
+// alias target resolved — so the resolution refresher knows to retry soon.
+func (d *Daemon) refreshDNSZones() bool {
 	server := d.dns.Load()
 	if server == nil {
-		return
+		return false
 	}
 	d.zonesMu.Lock()
 	defer d.zonesMu.Unlock()
@@ -120,16 +122,19 @@ func (d *Daemon) refreshDNSZones() {
 
 	if err := traefik.PinLocalDomains(z); err != nil {
 		d.log("DNS zone refresh: %v", err)
-		return
+		return false
 	}
 
+	complete := true
 	aliasDecls, err := traefik.ScanRedirectAliases()
 	if err != nil {
 		d.log("DNS zone refresh: scan redirect aliases: %v", err)
+		complete = false
 	} else {
 		for _, a := range traefik.ResolveAliases(aliasDecls) {
 			if a.ResolveErr != nil || a.IP == "" {
 				d.log("DNS zone refresh: alias %s -> %s unresolved: %v", a.Source, a.Target, a.ResolveErr)
+				complete = false
 				continue
 			}
 			z.PinExact(a.Source, a.IP)
@@ -138,6 +143,7 @@ func (d *Daemon) refreshDNSZones() {
 
 	if err := traefik.SetConfiguredUpstreams(z); err != nil {
 		d.log("DNS zone refresh: user config: %v", err)
+		complete = false
 	}
 
 	if peers := d.peers.Load(); peers != nil {
@@ -147,4 +153,39 @@ func (d *Daemon) refreshDNSZones() {
 	}
 
 	server.SetZones(z)
+	return complete
+}
+
+// Resolution refresh cadence: addresses srv pins from upstream DNS (alias
+// targets, the real address behind a fallback host srv shadows) follow their
+// records on the slow interval, and a failed resolution — the network not up
+// yet at boot, a resume, a network switch — is retried on the fast one.
+const (
+	resolutionRefreshInterval = 10 * time.Minute
+	resolutionRetryInterval   = 30 * time.Second
+)
+
+// startResolutionRefresh keeps the upstream-resolved addresses current until
+// the daemon stops. Resolved once at start, they used to stay whatever that
+// first attempt produced: a boot before the network left a fallback or alias
+// unresolved until the next daemon restart, and a target whose address
+// changed kept being served the old one. The first pass runs on the retry
+// interval, so a boot-time failure heals within seconds of the network.
+func (d *Daemon) startResolutionRefresh() {
+	d.background.Go(func() {
+		wait := resolutionRetryInterval
+		for {
+			select {
+			case <-d.ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			fallbacksOK := d.reconcileFallbacks()
+			zonesOK := d.refreshDNSZones()
+			wait = resolutionRefreshInterval
+			if !fallbacksOK || !zonesOK {
+				wait = resolutionRetryInterval
+			}
+		}
+	})
 }

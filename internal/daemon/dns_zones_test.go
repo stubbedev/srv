@@ -189,3 +189,24 @@ func TestIsDNSInput(t *testing.T) {
 		}
 	}
 }
+
+// An alias whose target does not resolve leaves the snapshot incomplete, so
+// the resolution refresher retries on its short interval.
+func TestRefreshDNSZonesReportsUnresolvedAlias(t *testing.T) {
+	root := setupSrvRoot(t)
+	d, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.cancel)
+
+	seedDNSInputs(t, root, startStubUpstream(t, "10.9.9.9"))
+	alias := filepath.Join(root, "traefik", "conf", constants.RedirectConfigPrefix+"alias"+constants.ExtYAML)
+	if err := os.WriteFile(alias, []byte("dns:\n  source: alias.test\n  target: srv-unresolvable.invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bindTestDNSServer(t, d)
+	if d.refreshDNSZones() {
+		t.Error("refresh with an unresolvable alias target reported complete")
+	}
+}
