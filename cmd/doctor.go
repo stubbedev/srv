@@ -414,6 +414,7 @@ func checkDNS() int {
 				issues++
 			}
 
+			issues += reportResolverRouting(1)
 			issues += reportSystemResolution(traefik.DiagnoseSystemResolution(localDomains), len(localDomains), 1)
 		} else {
 			ui.IndentedDim(1, "No local domains registered")
@@ -467,6 +468,23 @@ func reportSystemResolution(r traefik.SystemResolution, total, level int) int {
 		issues++
 	}
 	return issues
+}
+
+// reportResolverRouting checks that systemd-resolved routes srv's domains
+// the way this resolved should (traefik.CheckResolvedRouting) and returns the
+// number of issues. The first line of the finding is the warning; the rest
+// (the files a managed configuration must generate) follow as detail.
+func reportResolverRouting(level int) int {
+	err := traefik.CheckResolvedRouting()
+	if err == nil {
+		return 0
+	}
+	first, rest, _ := strings.Cut(err.Error(), "\n")
+	ui.IndentedWarn(level, "%s", first)
+	for line := range strings.Lines(rest) {
+		ui.IndentedDim(level, "%s", strings.TrimRight(line, "\n"))
+	}
+	return 1
 }
 
 // reportResolvedBypass explains a bypassed systemd-resolved and its fix.

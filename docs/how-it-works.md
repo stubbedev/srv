@@ -10,10 +10,19 @@
 - **Production TLS**: Let's Encrypt through Traefik's ACME resolver,
   renewed automatically.
 - **DNS**: the daemon's embedded server answers every registered local
-  domain with `127.0.0.1` (any TLD) on `127.0.0.1:15353` and forwards
-  everything else upstream (`upstream_dns`). `srv install` points the
-  system resolver at it. Zone files stay in hand-editable dnsmasq format,
-  watched and re-read on `SIGHUP`.
+  domain with `127.0.0.1` (any TLD) on `127.0.0.1:15353`. Other names
+  under a routed domain are forwarded to `upstream_dns` or, by default,
+  the network's own resolvers (systemd-resolved's uplink servers, followed
+  across network changes; Google DNS where there are none). A forward
+  answers or fails within 2 seconds, never leaving the client waiting.
+  `srv install` routes the local domains to it: on systemd-resolved 258+
+  through a DNS delegate (`/etc/systemd/dns-delegate.d/srv.dns-delegate`,
+  `DefaultRoute=no`), so no other lookup on the host passes through srv;
+  on older resolved through a global server in
+  `/etc/systemd/resolved.conf.d/srv-local.conf`. `srv doctor` reports
+  routing that does not match, including the files to generate when they
+  are managed elsewhere (NixOS). Zone files stay in hand-editable dnsmasq
+  format, watched and re-read on `SIGHUP`.
 - **The daemon** watches site metadata and Docker events and hosts the
   DNS and static servers; see [Daemon](daemon.md).
 - **State** is plain YAML under `~/.config/srv/`; see

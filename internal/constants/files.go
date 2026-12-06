@@ -171,6 +171,13 @@ const (
 	// SystemdResolvedConfigPath, so a leftover file overrides the current one
 	// and must be removed on setup.
 	LegacySystemdResolvedConfigPath = "/etc/systemd/resolved.conf.d/srv.conf"
+	// SystemdResolvedDelegatePath is srv's systemd-resolved DNS delegate:
+	// it routes srv's domains to srv's DNS server without making that
+	// server a candidate for every other lookup, as a global DNS= does.
+	SystemdResolvedDelegatePath = "/etc/systemd/dns-delegate.d/srv.dns-delegate"
+	// SystemdResolvedDelegateMinVersion is the first systemd release whose
+	// resolved reads dns-delegate.d (systemd.dns-delegate(5)).
+	SystemdResolvedDelegateMinVersion = 258
 	// NetworkManagerConfigPath is the NetworkManager dnsmasq config file path for srv.
 	NetworkManagerConfigPath = "/etc/NetworkManager/dnsmasq.d/srv-local.conf"
 	// LegacyNetworkManagerConfigPath is the NetworkManager dnsmasq config name

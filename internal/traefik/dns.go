@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -175,46 +176,121 @@ func setupSystemdResolved() error {
 	return updateSystemdResolvedConfig(domains)
 }
 
-// renderResolvedConf builds the resolved.conf drop-in that routes the given
-// (already ~-prefixed) domains through srv's embedded DNS server on the
-// loopback, at the unprivileged embedded port (see constants.PortDNS — the
-// daemon is a user service and cannot bind 53). Written as text: the ini
-// shape is fixed and tiny, and the change-detection below compares bytes,
-// which a hand writer makes predictable.
+// srvResolverAddr is srv's DNS server as resolved's DNS= syntax names it: the
+// loopback at the unprivileged embedded port (see constants.PortDNS — the
+// daemon is a user service and cannot bind 53).
+var srvResolverAddr = constants.LocalhostIP + ":" + constants.PortDNSStr
+
+// stubListenerLine is explicitly the default, so a main config that disables
+// the stub listener (a Laravel Valet install writes DNSStubListener=no and
+// leaves it behind) is overridden: with the listener off, resolved's stub
+// file lists the upstream servers and no resolv.conf target routes through
+// resolved, so srv's routing would have no effect.
+const stubListenerLine = "DNSStubListener=yes\n"
+
+// renderResolvedConf builds the resolved.conf drop-in for a resolved without
+// DNS delegates: srv's server becomes a global DNS server routing the given
+// (already ~-prefixed) domains. Resolved also sends every other lookup to a
+// global server, alongside the links' own servers — the reason delegates are
+// preferred wherever resolved supports them (renderResolvedDelegate).
+// Written as text: the ini shape is fixed and tiny, and the change detection
+// compares bytes, which a hand writer makes predictable.
 func renderResolvedConf(routingDomains []string) string {
-	var b strings.Builder
-	b.WriteString("[Resolve]\n")
-	fmt.Fprintf(&b, "DNS=%s:%s\n", constants.LocalhostIP, constants.PortDNSStr)
-	fmt.Fprintf(&b, "Domains=%s\n", strings.Join(routingDomains, " "))
-	// Explicitly the default, so a main config that disables the stub
-	// listener (a Laravel Valet install writes DNSStubListener=no and leaves
-	// it behind) is overridden: with the listener off, resolved's stub file
-	// lists the upstream servers and no resolv.conf target routes through
-	// resolved, so srv's routing would have no effect.
-	b.WriteString("DNSStubListener=yes\n")
-	return b.String()
+	return "[Resolve]\nDNS=" + srvResolverAddr + "\nDomains=" + strings.Join(routingDomains, " ") + "\n" + stubListenerLine
 }
 
-// updateSystemdResolvedConfig writes /etc/systemd/resolved.conf.d/srv-local.conf
-// so that systemd-resolved routes queries for each registered local domain
-// (and the standard local TLDs) through dnsmasq on 127.0.0.1:53.
-// It is called whenever the domain list changes.
-//
-// Restarting systemd-resolved disrupts DNS for the whole machine, so the
-// restart is skipped when the rendered config is byte-identical to what is
-// already on disk — which is the common case, since domains under a standard
-// local TLD (e.g. foo.test) are already covered by the ~test routing entry.
-func updateSystemdResolvedConfig(domains []string) error {
-	configFile := resolvedConfigPath
-	configDir := filepath.Dir(configFile)
+// renderResolvedStubConf is the resolved.conf drop-in that accompanies a
+// delegate: the routing lives in the delegate, the drop-in only keeps the
+// stub listener on.
+func renderResolvedStubConf() string {
+	return "[Resolve]\n" + stubListenerLine
+}
 
-	// Build the Domains= value: standard local TLDs plus one entry per
-	// registered domain that is NOT already covered by a local TLD entry.
-	// The ~ prefix tells systemd-resolved to route matching queries to this
-	// DNS server rather than to the default.
+// renderResolvedDelegate builds srv's dns-delegate file: the given domains go
+// to srv's server, and DefaultRoute=no keeps every other lookup away from it,
+// so a forwarding hiccup in srv can never fail lookups srv has nothing to do
+// with, nor make resolved distrust srv for its own names.
+func renderResolvedDelegate(routingDomains []string) string {
+	return "[Delegate]\nDNS=" + srvResolverAddr + "\nDomains=" + strings.Join(routingDomains, " ") + "\nDefaultRoute=no\n"
+}
+
+// resolvedFile is one file of srv's systemd-resolved routing; an empty
+// content means the file must not exist.
+type resolvedFile struct {
+	path    string
+	content string
+}
+
+// resolvedLayout is the complete set of files srv's routing consists of for a
+// resolved that does or does not read DNS delegates. Each layout names both
+// paths, so switching between them removes what the other one wrote.
+func resolvedLayout(routingDomains []string, delegates bool) []resolvedFile {
+	if delegates {
+		return []resolvedFile{
+			{resolvedConfigPath, renderResolvedStubConf()},
+			{resolvedDelegatePath, renderResolvedDelegate(routingDomains)},
+		}
+	}
+	return []resolvedFile{
+		{resolvedConfigPath, renderResolvedConf(routingDomains)},
+		{resolvedDelegatePath, ""},
+	}
+}
+
+// resolvedRoutingInstalled reports whether system DNS setup has run: either
+// routing file is present.
+func resolvedRoutingInstalled() bool {
+	for _, path := range []string{resolvedConfigPath, resolvedDelegatePath} {
+		if _, err := os.Lstat(path); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// resolvedVersion reports the running systemd's major version. A var so
+// tests pin it instead of depending on the host's systemd.
+var resolvedVersion = func() (int, error) {
+	out, err := shell.RunQuiet("resolvectl", "--version")
+	if err != nil {
+		return 0, fmt.Errorf("run resolvectl --version: %w", err)
+	}
+	return parseSystemdVersion(string(out))
+}
+
+// parseSystemdVersion reads the major version from systemd's --version
+// banner ("systemd 262 (262.2)").
+func parseSystemdVersion(banner string) (int, error) {
+	line, _, _ := strings.Cut(banner, "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 2 || fields[0] != "systemd" {
+		return 0, fmt.Errorf("unrecognized systemd version banner %q", line)
+	}
+	v, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, fmt.Errorf("parse systemd version from %q: %w", line, err)
+	}
+	return v, nil
+}
+
+// resolvedRoutingPlan is the routing srv wants from systemd-resolved right
+// now: the ~-prefixed domains and whether resolved takes them as a delegate.
+type resolvedRoutingPlan struct {
+	domains   []string
+	delegates bool
+}
+
+func (p resolvedRoutingPlan) files() []resolvedFile {
+	return resolvedLayout(p.domains, p.delegates)
+}
+
+// planResolvedRouting builds the Domains= value — the routed local TLDs plus
+// one entry per registered domain not already covered by one of them — and
+// asks resolved whether it reads delegates.
+func planResolvedRouting(domains []string) (resolvedRoutingPlan, error) {
 	zones, err := routingZones()
 	if err != nil {
-		return err
+		return resolvedRoutingPlan{}, err
 	}
 	routingDomains := make([]string, 0, len(zones)+len(domains))
 	for _, tld := range zones {
@@ -229,41 +305,89 @@ func updateSystemdResolvedConfig(domains []string) error {
 		// so unrelated .local names still reach mDNS via systemd-resolved.
 		routingDomains = append(routingDomains, "~"+bare)
 	}
+	version, err := resolvedVersion()
+	if err != nil {
+		return resolvedRoutingPlan{}, fmt.Errorf("detect systemd-resolved version: %w", err)
+	}
+	return resolvedRoutingPlan{
+		domains:   routingDomains,
+		delegates: version >= constants.SystemdResolvedDelegateMinVersion,
+	}, nil
+}
 
-	content := renderResolvedConf(routingDomains)
+// updateSystemdResolvedConfig brings srv's systemd-resolved routing in line
+// with the registered domains (and the standard local TLDs): a DNS delegate
+// plus a stub-listener drop-in where resolved supports delegates, a global
+// DNS= drop-in where it does not. It is called whenever the domain list
+// changes.
+//
+// Restarting systemd-resolved disrupts DNS for the whole machine, so the
+// restart is skipped when every file is already byte-identical to what is
+// on disk — the common case, since domains under a standard local TLD (e.g.
+// foo.test) are already covered by the ~test routing entry.
+func updateSystemdResolvedConfig(domains []string) error {
+	plan, err := planResolvedRouting(domains)
+	if err != nil {
+		return err
+	}
 
 	// Drop-in files apply in lexicographic order, and the legacy srv.conf
 	// sorts after srv-local.conf — a leftover from an older srv (with a
 	// port-less DNS=) would override this file entirely. Remove it; the
 	// removal counts as a change and forces the restart below.
-	legacyChanged, err := removeLegacyResolverConfig(legacyResolvedConfigPath)
+	changed, err := removeLegacyResolverConfig(legacyResolvedConfigPath)
 	if err != nil {
 		return err
 	}
 
-	if target, managed := managedExternally(configFile); managed {
-		if legacyChanged {
+	if managedResolvedRouting() {
+		if changed {
 			if err := restartResolved(); err != nil {
 				return err
 			}
 		}
-		return checkManagedResolvedRoutes(configFile, target, routingDomains)
+		return checkResolvedRouting(plan)
 	}
 
-	// Nothing to do — and crucially, no system-wide DNS restart — when the
-	// routing config has not actually changed and no stale override was
-	// removed.
-	if existing, statErr := os.ReadFile(configFile); statErr == nil && string(existing) == content && !legacyChanged {
+	for _, f := range plan.files() {
+		fileChanged, err := syncResolvedFile(f)
+		if err != nil {
+			return err
+		}
+		changed = changed || fileChanged
+	}
+	if !changed {
 		return nil
 	}
-
-	if err := shell.SudoMkdir(configDir); err != nil {
-		return fmt.Errorf("failed to create config directory: %w", err)
-	}
-	if err := shell.SudoWrite(configFile, content); err != nil {
-		return fmt.Errorf("failed to write config file: %w", err)
-	}
 	return restartResolved()
+}
+
+// syncResolvedFile makes one routing file match f, reporting whether it had
+// to change anything.
+func syncResolvedFile(f resolvedFile) (bool, error) {
+	existing, err := os.ReadFile(f.path)
+	exists := err == nil
+	if !exists && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("read %s: %w", f.path, err)
+	}
+	switch {
+	case f.content == "" && !exists:
+		return false, nil
+	case f.content == "":
+		if err := shell.SudoRemove(f.path); err != nil {
+			return false, fmt.Errorf("remove %s: %w", f.path, err)
+		}
+		return true, nil
+	case exists && string(existing) == f.content:
+		return false, nil
+	}
+	if err := shell.SudoMkdir(filepath.Dir(f.path)); err != nil {
+		return false, fmt.Errorf("create %s: %w", filepath.Dir(f.path), err)
+	}
+	if err := shell.SudoWrite(f.path, f.content); err != nil {
+		return false, fmt.Errorf("write %s: %w", f.path, err)
+	}
+	return true, nil
 }
 
 func restartResolved() error {
@@ -273,22 +397,137 @@ func restartResolved() error {
 	return nil
 }
 
-func managedExternally(path string) (string, bool) {
-	target, err := os.Readlink(path)
-	return target, err == nil
+// managedResolvedRouting reports whether another tool owns srv's resolved
+// routing files: either is a symlink (NixOS's environment.etc, a dotfiles
+// manager). srv then never writes them and only verifies what they route.
+func managedResolvedRouting() bool {
+	for _, path := range []string{resolvedConfigPath, resolvedDelegatePath} {
+		if _, err := os.Readlink(path); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
-func checkManagedResolvedRoutes(configFile, target string, routingDomains []string) error {
-	data, err := os.ReadFile(configFile)
-	if err != nil {
-		return fmt.Errorf("read %s (managed outside srv, linked to %s): %w", configFile, target, err)
-	}
-	missing := missingResolvedRoutes(string(data), routingDomains)
-	if len(missing) == 0 {
+// CheckResolvedRouting reports how srv's systemd-resolved routing on disk
+// differs from what the registered domains need, or nil when it routes them
+// all the way this resolved should. It changes nothing; doctor runs it.
+func CheckResolvedRouting() error {
+	if DetectResolver() != ResolverSystemdResolved {
 		return nil
 	}
-	return fmt.Errorf("%s is managed outside srv (linked to %s) and does not route %s; add them to the configuration that generates it",
-		configFile, target, strings.Join(missing, " "))
+	domains, err := LoadLocalDomains()
+	if err != nil {
+		return fmt.Errorf("check resolved routing: %w", err)
+	}
+	plan, err := planResolvedRouting(domains)
+	if err != nil {
+		return fmt.Errorf("check resolved routing: %w", err)
+	}
+	return checkResolvedRouting(plan)
+}
+
+// checkResolvedRouting verifies the routing files against plan. Files srv
+// writes itself must match it byte for byte; a managed configuration is held
+// to what matters (see managedRoutingProblems), and its error carries the
+// exact files to generate instead.
+func checkResolvedRouting(plan resolvedRoutingPlan) error {
+	if managedResolvedRouting() {
+		problems, err := managedRoutingProblems(plan)
+		if err != nil || len(problems) == 0 {
+			return err
+		}
+		return &ManagedResolvedRoutingError{Problems: problems, files: plan.files()}
+	}
+	var stale []string
+	for _, f := range plan.files() {
+		data, err := os.ReadFile(f.path)
+		switch {
+		case err != nil && !errors.Is(err, os.ErrNotExist):
+			return fmt.Errorf("read %s: %w", f.path, err)
+		case f.content == "" && err == nil:
+			stale = append(stale, f.path+" must not exist")
+		case f.content != "" && err != nil:
+			stale = append(stale, f.path+" is missing")
+		case f.content != "" && string(data) != f.content:
+			stale = append(stale, f.path+" is out of date")
+		}
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	return fmt.Errorf("srv's systemd-resolved routing needs repair (%s); re-run 'srv install'", strings.Join(stale, "; "))
+}
+
+// managedRoutingProblems lists what a managed routing configuration gets
+// wrong: a domain it does not route, and — where resolved reads delegates —
+// srv's server still registered as a global server, which puts it on the
+// default route for every lookup on the host.
+func managedRoutingProblems(plan resolvedRoutingPlan) ([]string, error) {
+	routedBy := resolvedConfigPath
+	if plan.delegates {
+		routedBy = resolvedDelegatePath
+	}
+	routing, err := os.ReadFile(routedBy)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read %s: %w", routedBy, err)
+	}
+	var problems []string
+	if err != nil {
+		problems = append(problems, routedBy+" is missing")
+	} else if missing := missingResolvedRoutes(string(routing), plan.domains); len(missing) > 0 {
+		problems = append(problems, fmt.Sprintf("%s does not route %s", routedBy, strings.Join(missing, " ")))
+	}
+	if !plan.delegates {
+		return problems, nil
+	}
+	dropIn, err := os.ReadFile(resolvedConfigPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read %s: %w", resolvedConfigPath, err)
+	}
+	if registersGlobalServer(string(dropIn)) {
+		problems = append(problems, fmt.Sprintf("%s makes srv's DNS (%s) a global resolved server, so every lookup on the host is also sent to srv", resolvedConfigPath, srvResolverAddr))
+	}
+	return problems, nil
+}
+
+// ManagedResolvedRoutingError reports that the resolved routing files are
+// managed outside srv (symlinks into a generated /etc) and do not route what
+// srv needs. Its message carries the exact files srv would have written, for
+// the configuration that generates them.
+type ManagedResolvedRoutingError struct {
+	Problems []string
+	files    []resolvedFile
+}
+
+func (e *ManagedResolvedRoutingError) Error() string {
+	var b strings.Builder
+	b.WriteString("srv's systemd-resolved routing is managed outside srv and ")
+	b.WriteString(strings.Join(e.Problems, "; "))
+	b.WriteString("; have the configuration that generates it produce:")
+	for _, f := range e.files {
+		if f.content == "" {
+			fmt.Fprintf(&b, "\n  %s: absent", f.path)
+			continue
+		}
+		fmt.Fprintf(&b, "\n  %s:\n    %s", f.path, strings.ReplaceAll(strings.TrimSuffix(f.content, "\n"), "\n", "\n    "))
+	}
+	return b.String()
+}
+
+// registersGlobalServer reports whether a resolved.conf drop-in lists srv's
+// server under DNS=, making it a global server.
+func registersGlobalServer(conf string) bool {
+	for line := range strings.Lines(conf) {
+		value, ok := strings.CutPrefix(strings.TrimSpace(line), "DNS=")
+		if !ok {
+			continue
+		}
+		if slices.Contains(strings.Fields(value), srvResolverAddr) {
+			return true
+		}
+	}
+	return false
 }
 
 func missingResolvedRoutes(conf string, routingDomains []string) []string {
@@ -314,10 +553,12 @@ func missingResolvedRoutes(conf string, routingDomains []string) []string {
 	return missing
 }
 
-// resolvedConfigPath, legacyResolvedConfigPath and legacyNetworkManagerConfigPath
-// are vars so tests can point them at scratch files; production uses the constants.
+// resolvedConfigPath, resolvedDelegatePath, legacyResolvedConfigPath and
+// legacyNetworkManagerConfigPath are vars so tests can point them at scratch
+// files; production uses the constants.
 var (
 	resolvedConfigPath             = constants.SystemdResolvedConfigPath
+	resolvedDelegatePath           = constants.SystemdResolvedDelegatePath
 	legacyResolvedConfigPath       = constants.LegacySystemdResolvedConfigPath
 	legacyNetworkManagerConfigPath = constants.LegacyNetworkManagerConfigPath
 )
@@ -507,14 +748,19 @@ func RemoveDNS() error {
 
 	switch resolver {
 	case ResolverSystemdResolved:
-		if _, err := os.Stat(resolvedConfigPath); os.IsNotExist(err) {
-			return nil // Already removed
-		}
-		if _, managed := managedExternally(resolvedConfigPath); managed {
+		if managedResolvedRouting() {
 			return nil
 		}
-		if err := shell.SudoRemove(resolvedConfigPath); err != nil {
-			return fmt.Errorf("failed to remove config file: %w", err)
+		changed := false
+		for _, path := range []string{resolvedConfigPath, resolvedDelegatePath} {
+			removed, err := syncResolvedFile(resolvedFile{path: path})
+			if err != nil {
+				return err
+			}
+			changed = changed || removed
+		}
+		if !changed {
+			return nil
 		}
 		return restartResolved()
 
@@ -984,7 +1230,7 @@ func updateDnsmasqConfigLocked() error {
 	// domain (not just .test/.local/.localhost TLDs) is routed through dnsmasq.
 	switch DetectResolver() {
 	case ResolverSystemdResolved:
-		if _, err := os.Stat(resolvedConfigPath); err == nil {
+		if resolvedRoutingInstalled() {
 			if err := updateSystemdResolvedConfig(domains); err != nil {
 				fmt.Fprintf(os.Stderr, "warning: failed to update systemd-resolved config: %v\n", err)
 			}

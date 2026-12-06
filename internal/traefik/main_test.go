@@ -41,6 +41,8 @@ func TestMain(m *testing.M) {
 
 	restoreShell := shell.SwapDefault(shelltest.New(nil))
 	resolvedConfigPath = filepath.Join(root, "resolved.conf.d", "srv-local.conf")
+	resolvedDelegatePath = filepath.Join(root, "dns-delegate.d", "srv.dns-delegate")
+	resolvedVersion = func() (int, error) { return constants.SystemdResolvedDelegateMinVersion - 1, nil }
 	os.Setenv("CAROOT", filepath.Join(root, "caroot"))
 	restoreEngine := mkcert.SwapEngine(&stubMkcertEngine{})
 
