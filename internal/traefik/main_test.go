@@ -11,6 +11,7 @@ import (
 	"github.com/stubbedev/srv/internal/mkcert"
 	"github.com/stubbedev/srv/internal/shell"
 	"github.com/stubbedev/srv/internal/shell/shelltest"
+	"github.com/stubbedev/srv/internal/testsandbox"
 )
 
 // TestMain installs default fakes so no test in this package can touch the
@@ -32,6 +33,7 @@ import (
 // Tests are still free to swap in their own runners — per-test cleanup restores
 // the fakes installed here, not the real OS/Docker runners.
 func TestMain(m *testing.M) {
+	testsandbox.Require()
 	root, err := os.MkdirTemp("", "srv-traefik-test-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: create temp SRV_ROOT: %v\n", err)

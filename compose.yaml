@@ -3,7 +3,7 @@
 # ever reach the developer's terminal.
 #
 #   docker compose --profile dev up -d --build
-#   docker compose --profile dev exec dev go test ./...
+#   just test        (or: just dev go test ./internal/dnsd/)
 #   docker compose --profile dev down
 services:
   dev:

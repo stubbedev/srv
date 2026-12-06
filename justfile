@@ -31,17 +31,27 @@ dev-down:
 dev-shell:
     docker compose --profile dev exec dev bash
 
-# Run one command in the dev container, e.g. just dev go test ./internal/dnsd
+# Succeeds when the dev container is running.
+_dev-running:
+    @docker compose --profile dev ps --status running --services 2>/dev/null | grep -qx dev
+
+# Run one command in the dev container, starting it first when it is down,
+# e.g. just dev go test ./internal/dnsd. Every test run goes through here:
+# test binaries refuse to start outside it (internal/testsandbox).
 dev *CMD:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just _dev-running || just dev-up
     docker compose --profile dev exec dev {{CMD}}
 
 # Run a command in the dev container when it is up, on the host otherwise.
-# Every go/golangci-lint recipe funnels through here so the two environments
-# execute the same command and cannot drift apart.
+# The lint, vet and generator recipes funnel through here so the two
+# environments execute the same command and cannot drift apart; tests do not
+# (see dev).
 go-run *CMD:
     #!/usr/bin/env bash
     set -euo pipefail
-    if docker compose --profile dev ps --status running --services 2>/dev/null | grep -qx dev; then
+    if just _dev-running; then
         docker compose --profile dev exec dev {{CMD}}
     else
         {{CMD}}
@@ -218,7 +228,7 @@ check: lint test schemas sync-docs sync-flake
 # -timeout 60s caps every package so a hung test is visible in seconds
 # instead of go's 10-minute default.
 test:
-    just go-run go test -timeout 60s ./...
+    just dev go test -timeout 60s ./...
 
 # Run end-to-end tests (build-tagged `e2e`) inside the dev image, never on the
 # host: they boot a real Traefik, route real HTTP through it, and install
@@ -235,7 +245,7 @@ test-e2e ENGINE="docker" *ARGS:
 
 # Run tests with coverage
 test-cover:
-    just go-run go test -coverprofile=coverage.out ./...
+    just dev go test -coverprofile=coverage.out ./...
     go tool cover -html=coverage.out -o coverage.html
     @echo "Coverage report: coverage.html"
 
@@ -251,7 +261,7 @@ COVERAGE_THRESHOLD := "70"
 cover-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    go test -covermode=atomic -coverprofile=coverage.out ./... >/dev/null
+    just dev go test -covermode=atomic -coverprofile=coverage.out ./... >/dev/null
     TOTAL=$(go tool cover -func=coverage.out | awk '/^total:/ {print $NF}' | sed 's/%//')
     THRESHOLD={{COVERAGE_THRESHOLD}}
     echo "Total coverage: ${TOTAL}% (threshold ${THRESHOLD}%)"

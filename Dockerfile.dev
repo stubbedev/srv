@@ -5,7 +5,7 @@
 # Built and run through compose.yaml (service `dev`, profile `dev`):
 #
 #   docker compose --profile dev up -d --build
-#   docker compose --profile dev exec dev go test ./...
+#   just test        (or: just dev go test ./internal/dnsd/)
 #   docker compose --profile dev down
 #
 # e2e/run.sh runs the e2e suite in this same image (`just test-e2e`).
@@ -34,5 +34,8 @@ RUN apt-get update \
  && chmod 440 /etc/sudoers.d/dev
 
 USER dev
-ENV GOCACHE=/gocache
+# SRV_TEST_SANDBOX marks this container as a place the suite may run (see
+# internal/testsandbox): test binaries refuse to start anywhere unmarked.
+ENV GOCACHE=/gocache \
+    SRV_TEST_SANDBOX=1
 WORKDIR /work

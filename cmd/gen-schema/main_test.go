@@ -36,7 +36,7 @@ func TestEmitFails(t *testing.T) {
 	}
 }
 
-func TestMain(t *testing.T) {
+func TestWritesSchemas(t *testing.T) {
 	dir := t.TempDir()
 	prevArgs := os.Args
 	defer func() { os.Args = prevArgs }()

@@ -11,6 +11,7 @@ import (
 	"github.com/stubbedev/srv/internal/mkcert"
 	"github.com/stubbedev/srv/internal/shell"
 	"github.com/stubbedev/srv/internal/shell/shelltest"
+	"github.com/stubbedev/srv/internal/testsandbox"
 )
 
 // TestMain installs default fakes for the shell, mkcert, and docker compose
@@ -22,6 +23,7 @@ import (
 // Individual tests are still free to swap in their own engines; the per-test
 // cleanup will restore the fakes installed here, not the real OS runners.
 func TestMain(m *testing.M) {
+	testsandbox.Require()
 	caroot, err := os.MkdirTemp("", "srv-cmd-caroot-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: create temp CAROOT: %v\n", err)

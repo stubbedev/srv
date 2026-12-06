@@ -133,7 +133,11 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # The runner is a throwaway VM: mark it as a sandbox the suite may run
+      # in (internal/testsandbox), the role the dev container plays locally.
       - name: Test (with race detector)
+        env:
+          SRV_TEST_SANDBOX: "1"
         run: go test -race ./...
 
       - name: Verify schemas are up to date
