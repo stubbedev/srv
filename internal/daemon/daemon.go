@@ -422,7 +422,7 @@ func (d *Daemon) log(format string, args ...any) {
 		return
 	}
 	// One Write per line: the writer keeps each line contiguous on disk.
-	line := fmt.Sprintf("[%s] %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, args...))
+	line := fmt.Sprintf("[%s] %s\n", time.Now().UTC().Format(time.RFC3339), fmt.Sprintf(format, args...))
 	_, _ = d.logFile.Write([]byte(line))
 	_ = d.logFile.Flush()
 }
