@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"os"
 	"path"
 	"slices"
@@ -240,7 +241,9 @@ var sensitiveExtensions = map[string]bool{
 	"sh": true, "sql": true, "bak": true, "swp": true, "tmp": true,
 }
 
-// sensitiveDirectories are directory names never served.
+// sensitiveDirectories are top-level directory names never served — the
+// nginx renderer's `^/(\.git|node_modules|vendor|\.svn|\.hg)/`. Only the
+// first segment counts: a published `js/vendor/` is site content.
 var sensitiveDirectories = map[string]bool{
 	"node_modules": true, "vendor": true, ".git": true, ".svn": true, ".hg": true,
 }
@@ -279,7 +282,9 @@ func (t Target) serve(w http.ResponseWriter, r *http.Request, roots *rootCache) 
 	}
 
 	name := cleanPath(r.URL.Path)
-	if denied(name) {
+	// The custom 404 page is internal in the nginx renderer: requested by
+	// name it answers as what it is, a 404.
+	if denied(name) || name == "/"+notFoundPage {
 		t.serveError(w, r, root, http.StatusNotFound)
 		return
 	}
@@ -303,8 +308,15 @@ func (t Target) serve(w http.ResponseWriter, r *http.Request, roots *rootCache) 
 
 	if st.IsDir() {
 		_ = f.Close()
+		// A directory is addressed with its trailing slash, as nginx
+		// redirects it: served at "/docs", the index's relative links would
+		// resolve against "/" instead of "/docs/".
+		if !strings.HasSuffix(r.URL.Path, "/") {
+			redirectToDirectory(w, r, name)
+			return
+		}
 		// Directories without an index are never listed (autoindex off).
-		f, st, err = openForRead(root, path.Join(rel, "index.html"))
+		f, st, err = openIndex(root, rel)
 		if err != nil {
 			t.serveError(w, r, root, http.StatusNotFound)
 			return
@@ -322,6 +334,41 @@ func (t Target) serve(w http.ResponseWriter, r *http.Request, roots *rootCache) 
 		h[immutableCacheHeader.key] = immutableCacheHeader.value
 	}
 	serveFile(w, r, st, f)
+}
+
+// indexFiles are tried in order for a directory request, the nginx
+// renderer's `index index.html index.htm`.
+var indexFiles = [...]string{"index.html", "index.htm"}
+
+// notFoundPage is the site's custom 404 page, served for every miss.
+const notFoundPage = "404.html"
+
+// openIndex opens the first index file present in dir (relative to root).
+func openIndex(root *os.Root, dir string) (*os.File, fs.FileInfo, error) {
+	var lastErr error
+	for _, index := range indexFiles {
+		f, st, err := openForRead(root, path.Join(dir, index))
+		if err == nil && !st.IsDir() {
+			return f, st, nil
+		}
+		if f != nil {
+			_ = f.Close()
+		}
+		lastErr = err
+		if lastErr == nil {
+			lastErr = fs.ErrNotExist
+		}
+	}
+	return nil, nil, lastErr
+}
+
+// redirectToDirectory answers a directory requested without its trailing
+// slash with a permanent redirect to the slashed path, query preserved. name
+// is the cleaned path, which never starts with "//", so the Location cannot
+// turn into a protocol-relative URL to another host.
+func redirectToDirectory(w http.ResponseWriter, r *http.Request, name string) {
+	target := url.URL{Path: name + "/", RawQuery: r.URL.RawQuery}
+	http.Redirect(w, r, target.String(), http.StatusMovedPermanently)
 }
 
 // openForRead opens name under root and stats it. os.Root makes traversal
@@ -346,7 +393,7 @@ func (t Target) serveSPA(w http.ResponseWriter, r *http.Request, root *os.Root) 
 
 // serveError answers with the site's custom 404.html when present.
 func (t Target) serveError(w http.ResponseWriter, r *http.Request, root *os.Root, code int) {
-	if t.serveNamed(w, r, root, "404.html", code) {
+	if t.serveNamed(w, r, root, notFoundPage, code) {
 		return
 	}
 	http.Error(w, http.StatusText(code), code)
@@ -436,21 +483,21 @@ func cleanPath(p string) string {
 	return path.Clean(p)
 }
 
-// denied reports whether a cleaned absolute path must never be served:
-// hidden files, sensitive extensions, and sensitive directories.
+// denied reports whether a cleaned absolute path must never be served,
+// mirroring the nginx renderer's deny locations: a hidden segment anywhere
+// (`/\.`), a sensitive extension on the requested name (`\.(env|…)$`), or
+// a sensitive top-level directory — each matched case-insensitively, as
+// nginx's `~*` does.
 func denied(name string) bool {
-	for seg := range strings.SplitSeq(strings.TrimPrefix(name, "/"), "/") {
-		if seg == "" {
-			continue
-		}
-		if strings.HasPrefix(seg, ".") || sensitiveDirectories[seg] {
-			return true
-		}
-		if sensitiveExtensions[extLower(seg)] {
-			return true
-		}
+	rel := strings.TrimPrefix(name, "/")
+	if strings.HasPrefix(rel, ".") || strings.Contains(rel, "/.") {
+		return true
 	}
-	return false
+	if sensitiveExtensions[extLower(rel)] {
+		return true
+	}
+	first, _, _ := strings.Cut(rel, "/")
+	return sensitiveDirectories[strings.ToLower(first)]
 }
 
 // statusPreservingWriter keeps a handler-set status code (the 404 of a custom

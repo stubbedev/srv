@@ -419,3 +419,68 @@ func TestIdleConnectionsAreBounded(t *testing.T) {
 		t.Errorf("IdleTimeout = %v, want a positive bound", s.srv.IdleTimeout)
 	}
 }
+
+// nginx only blocks the sensitive directories at the top level; a published
+// asset directory with the same name deeper in the tree is site content.
+func TestSensitiveDirectoriesOnlyAtTopLevel(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "js/vendor/jquery.js", "jq")
+	writeFile(t, root, "assets/node_modules/x.js", "x")
+	writeFile(t, root, "Vendor/autoload.php", "<?php")
+	writeFile(t, root, "config.yml/readme.txt", "dir named like a sensitive file")
+	writeFile(t, root, "assets/.hidden/x.js", "x")
+	writeFile(t, root, "assets/notes.LOG", "log")
+	s, _ := newTestServer(t, map[string]Target{"s.test": {Root: root}}, nil)
+
+	for path, want := range map[string]int{
+		"/js/vendor/jquery.js":      http.StatusOK,
+		"/assets/node_modules/x.js": http.StatusOK,
+		"/config.yml/readme.txt":    http.StatusOK,
+		"/Vendor/autoload.php":      http.StatusNotFound,
+		"/assets/.hidden/x.js":      http.StatusNotFound,
+		"/assets/notes.LOG":         http.StatusNotFound,
+	} {
+		if code, _, _ := get(t, s, "s.test", path); code != want {
+			t.Errorf("%s: code = %d, want %d", path, code, want)
+		}
+	}
+}
+
+// A directory requested without its trailing slash redirects to it, so the
+// index's relative links resolve inside the directory; the query survives.
+func TestDirectoryWithoutSlashRedirects(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "docs/index.html", "docs index")
+	s, _ := newTestServer(t, map[string]Target{"s.test": {Root: root}}, nil)
+
+	code, _, h := get(t, s, "s.test", "/docs?page=2")
+	if code != http.StatusMovedPermanently || h.Get("Location") != "/docs/?page=2" {
+		t.Errorf("/docs: code=%d Location=%q, want 301 to /docs/?page=2", code, h.Get("Location"))
+	}
+	code, _, h = get(t, s, "s.test", "//docs")
+	if loc := h.Get("Location"); code != http.StatusMovedPermanently || strings.HasPrefix(loc, "//") {
+		t.Errorf("//docs: code=%d Location=%q, want a same-host redirect", code, loc)
+	}
+	if code, body, _ := get(t, s, "s.test", "/docs/"); code != http.StatusOK || body != "docs index" {
+		t.Errorf("/docs/: code=%d body=%q", code, body)
+	}
+}
+
+func TestIndexHTMServed(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "legacy/index.htm", "old index")
+	s, _ := newTestServer(t, map[string]Target{"s.test": {Root: root}}, nil)
+	if code, body, _ := get(t, s, "s.test", "/legacy/"); code != http.StatusOK || body != "old index" {
+		t.Errorf("index.htm: code=%d body=%q", code, body)
+	}
+}
+
+// The custom 404 page is internal: fetched by name it is still a 404.
+func TestCustom404PageRequestedDirectlyIs404(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "404.html", "custom not found")
+	s, _ := newTestServer(t, map[string]Target{"s.test": {Root: root}}, nil)
+	if code, body, _ := get(t, s, "s.test", "/404.html"); code != http.StatusNotFound || body != "custom not found" {
+		t.Errorf("/404.html: code=%d body=%q, want the page with 404", code, body)
+	}
+}
