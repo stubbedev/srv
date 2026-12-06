@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/stubbedev/srv/internal/config"
-	"github.com/stubbedev/srv/internal/constants"
 )
 
 // setupDNSTestEnv points SRV_ROOT at a fresh temp directory, resets the
@@ -210,11 +209,13 @@ func TestGenerateDnsmasqConfig(t *testing.T) {
 			"# No wildcard domains registered",
 			"server=8.8.8.8",
 			"server=8.8.4.4",
-			"no-resolv",
 		} {
 			if !strings.Contains(conf, want) {
 				t.Errorf("buildDnsmasqConf missing %q in:\n%s", want, conf)
 			}
+		}
+		if noUpstream := buildDnsmasqConf(nil, nil, nil); strings.Contains(noUpstream, "server=") {
+			t.Errorf("without upstream_dns the conf must declare no server= lines, so the DNS server follows the host's uplink resolvers:\n%s", noUpstream)
 		}
 		withWildcard := buildDnsmasqConf([]string{"foo.test"}, nil, []string{"1.1.1.1"})
 		if !strings.Contains(withWildcard, "address=/foo.test/127.0.0.1") {
@@ -240,7 +241,7 @@ func TestGenerateDnsmasqConfig(t *testing.T) {
 		// EnsureConfig writes the DnsmasqConf constant on a fresh install;
 		// if it drifts from the builder, the first domain add sees a spurious
 		// config change and needlessly restarts the DNS container.
-		want := buildDnsmasqConf(nil, nil, []string{constants.GoogleDNS1, constants.GoogleDNS2})
+		want := buildDnsmasqConf(nil, nil, nil)
 		if DnsmasqConf != want {
 			t.Errorf("DnsmasqConf drifted from buildDnsmasqConf:\n--- const ---\n%s\n--- builder ---\n%s", DnsmasqConf, want)
 		}

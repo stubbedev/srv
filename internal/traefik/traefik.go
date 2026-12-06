@@ -230,7 +230,7 @@ func quoteEnvValue(v string) string {
 
 // DnsmasqConf is the initial dnsmasq configuration (no domains).
 // Domains are added dynamically via UpdateDnsmasqConfig(). It must stay
-// byte-identical to buildDnsmasqConf(nil, {GoogleDNS1, GoogleDNS2}) so a fresh
+// byte-identical to buildDnsmasqConf(nil, nil, nil) so a fresh
 // install does not see a spurious config change on the first domain add.
 //
 // Exact (non-wildcard) domains live in the hostsdir, which dnsmasq auto-reloads
@@ -243,12 +243,7 @@ hostsdir=/etc/dnsmasq.hosts
 
 # No wildcard domains registered
 
-# Forward all other queries to upstream DNS
-server=8.8.8.8
-server=8.8.4.4
-
-# Don't read /etc/resolv.conf
-no-resolv
+# Other queries go to the host's uplink resolvers (config.yml upstream_dns overrides)
 `
 
 // EnsureConfig ensures all Traefik configuration files exist.

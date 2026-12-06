@@ -40,7 +40,9 @@ peer_name: laptop                   # see LAN peers
 
 `container_engine` is covered in
 [Container runtimes](container-runtimes.md). `upstream_dns` defaults to
-Google DNS (8.8.8.8 and 8.8.4.4). `peer_name` is covered in
+the host's own resolvers (systemd-resolved's uplink servers, so it follows
+VPNs and network changes), and to Google DNS (8.8.8.8 and 8.8.4.4) where
+there are none. `peer_name` is covered in
 [LAN peers](peers.md).
 
 ## All paths

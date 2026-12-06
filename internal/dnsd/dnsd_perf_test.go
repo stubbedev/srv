@@ -35,6 +35,25 @@ func startCountingUpstream(t *testing.T, ip string) (string, *atomic.Int64) {
 	return "127.0.0.1#" + port, &count
 }
 
+// startEmptyUpstream answers every query with an empty NOERROR reply, so
+// forwarded names resolve to nothing without leaving the machine.
+func startEmptyUpstream(t *testing.T) string {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &miekg.Server{PacketConn: pc, Handler: miekg.HandlerFunc(func(w miekg.ResponseWriter, r *miekg.Msg) {
+		resp := new(miekg.Msg)
+		resp.SetReply(r)
+		_ = w.WriteMsg(resp)
+	})}
+	go func() { _ = srv.ActivateAndServe() }()
+	t.Cleanup(func() { _ = srv.ShutdownContext(context.Background()) })
+	_, port, _ := net.SplitHostPort(pc.LocalAddr().String())
+	return "127.0.0.1#" + port
+}
+
 // startSilentUpstream accepts queries and never answers: a resolver that is
 // up but wedged, the worst case for a forwarder.
 func startSilentUpstream(t *testing.T) string {
@@ -79,7 +98,7 @@ func TestForwardUpstreamSilentFirstHedgesQuickly(t *testing.T) {
 	if ip := answerIP(queryA(t, addr, "hedge.test.")); ip != "10.0.0.2" {
 		t.Fatalf("answer = %q, want the backup's 10.0.0.2", ip)
 	}
-	if elapsed := time.Since(start); elapsed >= upstreamTimeout/2 {
+	if elapsed := time.Since(start); elapsed >= forwardBudget/2 {
 		t.Errorf("answer took %v; a silent upstream should only delay by ~%v", elapsed, hedgeDelay)
 	}
 }

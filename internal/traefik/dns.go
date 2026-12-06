@@ -845,12 +845,14 @@ func buildDnsmasqConf(wildcards []string, aliases []ResolvedAlias, upstreamDNS [
 		}
 	}
 
-	b.WriteString("\n# Forward all other queries to upstream DNS\n")
+	if len(upstreamDNS) == 0 {
+		b.WriteString("\n# Other queries go to the host's uplink resolvers (config.yml upstream_dns overrides)\n")
+		return b.String()
+	}
+	b.WriteString("\n# Forward all other queries to upstream DNS (config.yml upstream_dns)\n")
 	for _, server := range upstreamDNS {
 		fmt.Fprintf(&b, "server=%s\n", server)
 	}
-	b.WriteString("\n# Don't read /etc/resolv.conf\n")
-	b.WriteString("no-resolv\n")
 	return b.String()
 }
 
@@ -923,12 +925,14 @@ func updateDnsmasqConfigLocked() error {
 	// Through ops: these values are interpolated into dnsmasq.conf as
 	// `server=<value>` below, so they must have passed validation. Before the
 	// ops layer this read the file directly and a newline in a value could
-	// inject arbitrary directives. A config that fails validation falls back to
-	// the defaults rather than writing a conf dnsmasq will not start on.
-	upstreamDNS := []string{constants.GoogleDNS1, constants.GoogleDNS2}
-	if userCfg, ucErr := ops.UserConfig(); ucErr == nil && len(userCfg.UpstreamDNS) > 0 {
-		upstreamDNS = userCfg.UpstreamDNS
+	// inject arbitrary directives. With none configured the conf declares no
+	// server= lines and the DNS server forwards to the host's own uplink
+	// resolvers, following network changes.
+	userCfg, err := ops.UserConfig()
+	if err != nil {
+		return fmt.Errorf("read upstream_dns for dnsmasq.conf: %w", err)
 	}
+	upstreamDNS := userCfg.UpstreamDNS
 
 	// Pick up DNS-alias redirects from redirect-<name>.yml files. Resolution
 	// errors land as commented-out entries inside the conf so a single

@@ -12,6 +12,12 @@
 //	               server=<ip[#port]>     upstream forwarders, in order
 //	dnsmasq.hosts  <ip> <name>            exact entries (hosts file syntax)
 //
+// Names srv does not own are forwarded to the first upstream list that is
+// declared: config.yml's upstream_dns, then the conf file's server= lines,
+// then the host's uplink resolvers as systemd-resolved lists them (so srv
+// follows the network it is on — VPN, captive portal, a LAN that blocks
+// public DNS), and only then the public Google resolvers.
+//
 // Zones reach the server through two layers. The primary layer is a snapshot
 // built from the structured config — the site yaml data and the local-domains
 // registry — that the daemon pushes in-process via SetZones, so a
@@ -29,8 +35,10 @@ import (
 	"log"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,6 +52,7 @@ import (
 	"github.com/stubbedev/srv/internal/constants"
 	"github.com/stubbedev/srv/internal/domain"
 	"github.com/stubbedev/srv/internal/pool"
+	"github.com/stubbedev/srv/internal/resolvconf"
 )
 
 // CheckName is the health-check query: the server answers it locally with
@@ -51,8 +60,13 @@ import (
 // server (not some other resolver that happens to own the port) is listening.
 const CheckName = "srv-dns-check.test."
 
-// upstreamTimeout bounds one forward attempt to an upstream server.
-const upstreamTimeout = 3 * time.Second
+// forwardBudget bounds everything one forwarded query may cost: the hedged
+// UDP race across the upstreams and any TCP retry of a truncated answer. It
+// sits below the 2-5s a stub resolver waits per attempt, so a client always
+// receives srv's verdict (an answer or SERVFAIL) instead of timing out on
+// it: systemd-resolved counts a silent server as broken and downgrades its
+// transport for minutes, taking srv's own local names down with it.
+const forwardBudget = 2 * time.Second
 
 // shutdownGrace bounds every wait in Shutdown: graceful first, then sockets
 // are force-closed. A wedged serve loop or handler must never stall daemon
@@ -184,6 +198,9 @@ type Server struct {
 	fallback  atomic.Pointer[ZoneSnapshot]
 	confPath  string
 	hostsPath string
+	// uplinkPath is the host's uplink resolv.conf, read for the default
+	// upstreams and watched so a network change re-targets forwarding.
+	uplinkPath string
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -213,7 +230,7 @@ type Server struct {
 // files are loaded eagerly so a broken file fails fast at startup rather than
 // on the first query.
 func New(bindAddr string, port int, confPath, hostsPath string) (*Server, error) {
-	if _, err := loadZones(confPath, hostsPath); err != nil {
+	if _, err := loadZones(confPath, hostsPath, uplinkResolvConf); err != nil {
 		return nil, fmt.Errorf("load DNS zones: %w", err)
 	}
 
@@ -225,11 +242,12 @@ func New(bindAddr string, port int, confPath, hostsPath string) (*Server, error)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		confPath:  confPath,
-		hostsPath: hostsPath,
-		ctx:       ctx,
-		cancel:    cancel,
-		done:      make(chan struct{}),
+		confPath:   confPath,
+		hostsPath:  hostsPath,
+		uplinkPath: uplinkResolvConf,
+		ctx:        ctx,
+		cancel:     cancel,
+		done:       make(chan struct{}),
 		newFileWatcher: func() (fileWatcher, error) {
 			w, err := fsnotify.NewWatcher()
 			if err != nil {
@@ -241,7 +259,7 @@ func New(bindAddr string, port int, confPath, hostsPath string) (*Server, error)
 		loopReady: make(chan struct{}),
 	}
 	mux := miekg.NewServeMux()
-	mux.HandleFunc(".", s.handleQuery)
+	mux.HandleFunc(".", s.serveQuery)
 	// UDPSize is both the inbound read buffer and the size advertised in
 	// srv's EDNS0 replies. The 512 default cannot carry today's routine
 	// 1232-4096 byte EDNS payloads, so larger queries failed to parse.
@@ -374,6 +392,13 @@ func (s *Server) Watch() error {
 			return fmt.Errorf("watch %s: %w", hostsDir, err)
 		}
 	}
+	// The uplink file only exists on systemd-resolved hosts; elsewhere the
+	// default upstreams never change and there is nothing to watch.
+	if uplinkDir := filepath.Dir(s.uplinkPath); uplinkDir != confDir && uplinkDir != hostsDir {
+		if err := watcher.Add(uplinkDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("watch %s: %w", uplinkDir, err)
+		}
+	}
 	return s.watchLoop(watcher.Events(), watcher.Errors())
 }
 
@@ -398,7 +423,7 @@ func (s *Server) SetZones(z *ZoneSnapshot) {
 // serving snapshot. The server keeps answering from the previous snapshot
 // while the files are read.
 func (s *Server) Reload() error {
-	z, err := loadZones(s.confPath, s.hostsPath)
+	z, err := loadZones(s.confPath, s.hostsPath, s.uplinkPath)
 	if err != nil {
 		return err
 	}
@@ -482,16 +507,17 @@ func (s *Server) watchLoop(events <-chan fsnotify.Event, errs <-chan error) erro
 	}
 }
 
-// zoneStamps identifies the on-disk version of both zone files: which file
-// each name points at (os.SameFile, so a rename-over is a change even when
-// size and mtime happen to match) plus its size and mtime. A missing file is
-// a nil entry, so a deletion is a change too — the reload then drops that
-// file's records, which is what an absent file means to loadZones.
-type zoneStamps [2]os.FileInfo
+// zoneStamps identifies the on-disk version of the files a reload reads —
+// both zone files and the uplink resolv.conf: which file each name points at
+// (os.SameFile, so a rename-over is a change even when size and mtime happen
+// to match) plus its size and mtime. A missing file is a nil entry, so a
+// deletion is a change too — the reload then drops that file's records, which
+// is what an absent file means to loadZones.
+type zoneStamps [3]os.FileInfo
 
 func (s *Server) statZones() zoneStamps {
 	var st zoneStamps
-	for i, p := range [2]string{s.confPath, s.hostsPath} {
+	for i, p := range [3]string{s.confPath, s.hostsPath, s.uplinkPath} {
 		if fi, err := os.Stat(p); err == nil {
 			st[i] = fi
 		}
@@ -546,7 +572,9 @@ func combine(primary, fallback *ZoneSnapshot) *ZoneSnapshot {
 // snapshot. Missing files yield empty zones (a fresh install serves nothing
 // but the health check and upstream forwarding); malformed lines inside an
 // otherwise parseable file are skipped so one bad line cannot take DNS down.
-func loadZones(confPath, hostsPath string) (*ZoneSnapshot, error) {
+// A conf that declares no server= lines forwards to the default upstreams
+// read from uplinkPath.
+func loadZones(confPath, hostsPath, uplinkPath string) (*ZoneSnapshot, error) {
 	z := newZoneSnapshot()
 
 	if data, err := os.ReadFile(hostsPath); err == nil {
@@ -562,7 +590,11 @@ func loadZones(confPath, hostsPath string) (*ZoneSnapshot, error) {
 	}
 
 	if len(z.upstream) == 0 {
-		z.upstream = defaultUpstream()
+		defaults, err := defaultUpstreams(uplinkPath)
+		if err != nil {
+			return nil, err
+		}
+		z.upstream = defaults
 	}
 	return z, nil
 }
@@ -631,13 +663,42 @@ func parseUpstreamSpec(spec string) (upstream, bool) {
 	return newUpstream(host, p), true
 }
 
-// defaultUpstream is used when the conf declares no server= lines: the same
-// Google resolvers srv writes into a fresh conf.
-func defaultUpstream() []upstream {
+// uplinkResolvConf is systemd-resolved's uplink file: the servers of every
+// link, rewritten by resolved whenever the network changes. A var so tests
+// point it at a scratch file.
+var uplinkResolvConf = constants.SystemdResolvedUplinkPath
+
+// defaultUpstreams is the forwarder list when no configuration declares one:
+// the host's uplink resolvers from path, or the public Google resolvers when
+// the host has none (no systemd-resolved, or offline).
+func defaultUpstreams(path string) ([]upstream, error) {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read uplink resolvers %s: %w", path, err)
+	}
+	if ups := uplinkUpstreams(string(data)); len(ups) > 0 {
+		return ups, nil
+	}
 	return []upstream{
 		newUpstream(constants.GoogleDNS1, 53),
 		newUpstream(constants.GoogleDNS2, 53),
+	}, nil
+}
+
+// uplinkUpstreams parses the forwarders out of resolv.conf contents. Loopback
+// servers are dropped: they are resolved's own stub or srv itself (an older
+// srv registered as a global resolved server), and forwarding to either
+// loops the query back to srv.
+func uplinkUpstreams(contents string) []upstream {
+	var ups []upstream
+	for ns := range resolvconf.Nameservers(contents) {
+		addr, err := netip.ParseAddr(ns)
+		if err != nil || addr.IsLoopback() || addr.IsUnspecified() {
+			continue
+		}
+		ups = append(ups, newUpstream(addr.String(), 53))
 	}
+	return ups
 }
 
 // newUpstream is the only way to build an upstream, so addr always matches
@@ -701,6 +762,19 @@ func (rp *reply) release() {
 	replies.Put(rp)
 }
 
+// serveQuery is the mux entry point. miekg runs handlers without a recover,
+// so a panic answering one query would take the whole daemon down with it;
+// it is logged with its stack and the query answered SERVFAIL instead.
+func (s *Server) serveQuery(w miekg.ResponseWriter, r *miekg.Msg) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("dnsd: panic answering %v: %v\n%s", r.Question, p, debug.Stack())
+			miekg.HandleFailed(w, r)
+		}
+	}()
+	s.handleQuery(w, r)
+}
+
 // handleQuery answers one DNS query. A local answer allocates nothing in
 // this package; the remaining cost is miekg packing the message.
 func (s *Server) handleQuery(w miekg.ResponseWriter, r *miekg.Msg) {
@@ -751,12 +825,14 @@ func lookupA(z *ZoneSnapshot, name string) (net.IP, bool) {
 
 // upstreamClient is shared by every forwarded query: a Client holds only
 // settings, and Exchange dials a fresh socket per call, so one instance is
-// safe for concurrent use and saves an allocation per query.
-var upstreamClient = &miekg.Client{Timeout: upstreamTimeout, Net: "udp"}
+// safe for concurrent use and saves an allocation per query. Every exchange
+// runs under a context deadline (forwardBudget), which bounds the dial, the
+// write and the read; the Timeout is only the cap for a context without one.
+var upstreamClient = &miekg.Client{Timeout: forwardBudget, Net: "udp"}
 
 // upstreamTCP retries a truncated forwarder answer over TCP, the only
 // transport that can carry it (see forwardUpstream).
-var upstreamTCP = &miekg.Client{Timeout: upstreamTimeout, Net: "tcp"}
+var upstreamTCP = &miekg.Client{Timeout: forwardBudget, Net: "tcp"}
 
 // serverUDPSize is srv's own EDNS0 buffer: the inbound UDP read size and
 // the value advertised in replies.
@@ -804,7 +880,9 @@ const hedgeDelay = 200 * time.Millisecond
 // forwardUpstream relays the original question upstream (see exchangeUpstream)
 // and writes the winning answer, or SERVFAIL when no upstream answered.
 func forwardUpstream(w miekg.ResponseWriter, r *miekg.Msg, reply *miekg.Msg, z *ZoneSnapshot) {
-	ans := exchangeUpstream(r, z.upstream)
+	ctx, cancel := context.WithTimeout(context.Background(), forwardBudget)
+	defer cancel()
+	ans := exchangeUpstream(ctx, r, z.upstream)
 	if ans.resp != nil {
 		resp := ans.resp
 		// A truncated forwarder answer must be re-asked over TCP. Passing
@@ -813,7 +891,7 @@ func forwardUpstream(w miekg.ResponseWriter, r *miekg.Msg, reply *miekg.Msg, z *
 		// answers (DNSSEC chains, long TXT records) could never be resolved
 		// through srv.
 		if resp.Truncated {
-			if overTCP, _, err := upstreamTCP.Exchange(r.Copy(), ans.addr); err == nil {
+			if overTCP, _, err := upstreamTCP.ExchangeContext(ctx, r.Copy(), ans.addr); err == nil {
 				resp = overTCP
 			}
 		}
@@ -832,15 +910,16 @@ func forwardUpstream(w miekg.ResponseWriter, r *miekg.Msg, reply *miekg.Msg, z *
 // asked at once, the next one joins when the previous has failed or stayed
 // silent for hedgeDelay, and the first answer wins. A healthy first upstream
 // therefore costs one query, and a dead one costs at most hedgeDelay before
-// the next is tried — never a full upstreamTimeout. The zero value (nil
-// resp) means none answered.
+// the next is tried. ctx's deadline bounds the whole race: every attempt
+// gives up by it, and no upstream is launched once it has passed. The zero
+// value (nil resp) means none answered.
 //
 // Each worker sends exactly one message (its answer, or the zero value on
 // failure) into a channel buffered for all of them, so the losers of the
 // race finish and exit after the winner is returned: no worker may ever
 // block on the send, or every forwarded query would leak a goroutine per
 // slow upstream.
-func exchangeUpstream(r *miekg.Msg, upstreams []upstream) upstreamAnswer {
+func exchangeUpstream(ctx context.Context, r *miekg.Msg, upstreams []upstream) upstreamAnswer {
 	replies := make(chan upstreamAnswer, len(upstreams))
 	next, inflight := 0, 0
 	launch := func() {
@@ -850,7 +929,7 @@ func exchangeUpstream(r *miekg.Msg, upstreams []upstream) upstreamAnswer {
 		go func() {
 			ans := upstreamAnswer{}
 			defer func() { replies <- ans }()
-			answer, _, err := upstreamClient.Exchange(r.Copy(), up.addr)
+			answer, _, err := upstreamClient.ExchangeContext(ctx, r.Copy(), up.addr)
 			if err == nil {
 				ans = upstreamAnswer{resp: answer, addr: up.addr}
 			}
@@ -870,12 +949,12 @@ func exchangeUpstream(r *miekg.Msg, upstreams []upstream) upstreamAnswer {
 			}
 			// That upstream failed outright: move on now rather than
 			// waiting out the hedge timer.
-			if next < len(upstreams) {
+			if next < len(upstreams) && ctx.Err() == nil {
 				launch()
 				hedge.Reset(hedgeDelay)
 			}
 		case <-hedge.C:
-			if next < len(upstreams) {
+			if next < len(upstreams) && ctx.Err() == nil {
 				launch()
 				hedge.Reset(hedgeDelay)
 			}
@@ -897,12 +976,18 @@ func (z *ZoneSnapshot) Owns(name string) bool {
 func (z *ZoneSnapshot) ResolveA(name string) (net.IP, error) {
 	upstreams := z.upstream
 	if len(upstreams) == 0 {
-		upstreams = defaultUpstream()
+		defaults, err := defaultUpstreams(uplinkResolvConf)
+		if err != nil {
+			return nil, fmt.Errorf("resolve %s: %w", name, err)
+		}
+		upstreams = defaults
 	}
 	var q miekg.Msg
 	q.SetQuestion(dnsName(name), miekg.TypeA)
 	q.RecursionDesired = true
-	ans := exchangeUpstream(&q, upstreams)
+	ctx, cancel := context.WithTimeout(context.Background(), forwardBudget)
+	defer cancel()
+	ans := exchangeUpstream(ctx, &q, upstreams)
 	if ans.resp == nil {
 		return nil, fmt.Errorf("no upstream DNS server answered for %s", name)
 	}

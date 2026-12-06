@@ -70,6 +70,7 @@ func TestWatchWatchesZoneDirectoryAndFeedsEventsToLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.uplinkPath = filepath.Join(dir, "resolv.conf")
 	fw := newFakeWatcher()
 	s.newFileWatcher = func() (fileWatcher, error) { return fw, nil }
 	watchDone := make(chan struct{})
@@ -90,8 +91,9 @@ func TestWatchWatchesZoneDirectoryAndFeedsEventsToLoop(t *testing.T) {
 	case <-watchDone:
 		t.Fatal("Watch exited before installing any watch")
 	}
-	// confPath and hostsPath share a directory, so exactly one Add is right:
-	// the directory, not the two files (an inode watch dies on rename-over).
+	// The zone files and the uplink file share a directory here, so exactly
+	// one Add is right: the directory, not the files (an inode watch dies on
+	// rename-over).
 	if got := fw.adds(); !slices.Equal(got, []string{dir}) {
 		t.Fatalf("watched %v, want exactly the zone files' directory [%s]", got, dir)
 	}
@@ -229,4 +231,20 @@ func TestZoneStampsSeeRenameOverWithSameSizeAndMtime(t *testing.T) {
 	if !s.statZones().equal(s.statZones()) {
 		t.Error("unchanged files compared unequal")
 	}
+}
+
+// A network change rewrites resolved's uplink file; forwarding must follow
+// it to the new network's resolvers without a restart.
+func TestWatchLoopFollowsUplinkResolverChange(t *testing.T) {
+	s, _, events := loopServer(t, "")
+	if err := os.MkdirAll(filepath.Dir(s.uplinkPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(s.uplinkPath) })
+	renameOver(t, s.uplinkPath, "nameserver 10.1.1.1\n")
+	events <- fsnotify.Event{Name: s.uplinkPath, Op: fsnotify.Create}
+	waitFor(t, "uplink change never re-targeted forwarding", func() bool {
+		ups := s.zones.Load().upstream
+		return len(ups) == 1 && ups[0].addr == "10.1.1.1:53"
+	})
 }
