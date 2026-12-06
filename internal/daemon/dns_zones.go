@@ -47,7 +47,7 @@ func (d *Daemon) startDNSZoneSource() {
 			d.log("DNS zone source: watch %s: %v", dir, err)
 		}
 	}
-	go d.dnsZoneLoop(w)
+	d.background.Go(func() { d.dnsZoneLoop(w) })
 }
 
 // isDNSInput reports whether a changed file is one of the structured DNS

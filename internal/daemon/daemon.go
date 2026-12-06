@@ -75,6 +75,9 @@ type Daemon struct {
 	// WatchMetadata controls whether the daemon also watches site metadata.yml
 	// files and hot-reloads them. Set via `srv daemon start --no-watch=false`.
 	WatchMetadata bool
+	// background tracks every long-lived goroutine the daemon starts; Run
+	// waits for them after cancelling, so nothing it started outlives it.
+	background sync.WaitGroup
 }
 
 // New creates a new daemon instance.
@@ -137,6 +140,12 @@ func (d *Daemon) Run() error {
 	}
 	d.logFile = logFile
 	defer func() { _ = logFile.Close() }()
+	// Runs before the log closes: the background goroutines log until they
+	// observe the cancellation.
+	defer func() {
+		d.cancel()
+		d.background.Wait()
+	}()
 
 	d.log("Daemon started, watching for container events on network %s", d.networkName)
 
@@ -150,14 +159,14 @@ func (d *Daemon) Run() error {
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigChan)
 
-	go func() {
+	d.background.Go(func() {
 		select {
 		case <-sigChan:
 			d.log("Received shutdown signal")
 			d.cancel()
 		case <-d.ctx.Done():
 		}
-	}()
+	})
 
 	// Watch metadata.yml writes (P3 hot-reload) unless disabled.
 	if d.WatchMetadata {
@@ -229,29 +238,19 @@ func (d *Daemon) rerenderDaemonRoutes() {
 // never fails the daemon: DNS is one of its jobs, not its reason to run. A
 // bind failure (port held by something else) is retried on a slow timer so
 // an upgrade converges without a daemon restart.
+//
+// The bind comes first: until it happens every lookup routed to srv fails,
+// so the housekeeping that may wait on sudo or Docker runs beside it
+// (syncDNSRouting) instead of ahead of it.
 func (d *Daemon) startEmbeddedDNS() {
 	if d.cfg == nil || d.cfg.TraefikDir == "" {
 		return
 	}
-	go func() {
-		// Refresh the system resolver routing config: installs upgraded from
-		// the dnsmasq container era point at the old port 53, and nothing else
-		// rewrites this until the next domain add. Idempotent — a no-op when
-		// the on-disk config already matches. Needs sudo for /etc; failure is
-		// logged, not fatal, and the next `srv install` repairs it.
-		if err := traefik.SetupDNS(); err != nil {
-			d.log("DNS routing refresh failed (re-run 'srv install'): %v", err)
-		}
-
-		d.startDNSZoneSource()
-
+	d.startDNSZoneSource()
+	d.background.Go(d.syncDNSRouting)
+	d.background.Go(func() {
 		confPath := filepath.Join(d.cfg.TraefikDir, constants.DnsmasqConfFile)
 		hostsPath := filepath.Join(d.cfg.TraefikDir, constants.DnsmasqHostsDir, constants.DnsmasqHostsFile)
-
-		// The legacy dnsmasq container holds the old port on installs that
-		// predate the embedded server. It is no longer in the compose file, so
-		// nothing restarts it — remove it once, best-effort.
-		_ = docker.RemoveContainer("srv_dns")
 
 		for d.ctx.Err() == nil {
 			server, err := dnsd.New(constants.LocalhostIP, constants.PortDNS, confPath, hostsPath)
@@ -304,7 +303,26 @@ func (d *Daemon) startEmbeddedDNS() {
 			case <-time.After(5 * time.Second):
 			}
 		}
-	}()
+	})
+}
+
+// syncDNSRouting brings the on-disk DNS state up to what this binary
+// renders, once per daemon start: the system resolver routing (installs from
+// older releases carry a global systemd-resolved server or the old port 53)
+// and the generated zone files (older releases pinned Google as upstream).
+// Both are idempotent no-ops when already current. Needs sudo for /etc;
+// failures are logged, not fatal, and the next `srv install` repairs them.
+func (d *Daemon) syncDNSRouting() {
+	if err := traefik.SetupDNS(); err != nil {
+		d.log("DNS routing refresh failed (re-run 'srv install'): %v", err)
+	}
+	if err := traefik.UpdateDnsmasqConfig(); err != nil {
+		d.log("DNS zone file refresh failed: %v", err)
+	}
+	// The legacy dnsmasq container holds the old port on installs that
+	// predate the embedded server. It is no longer in the compose file, so
+	// nothing restarts it — remove it once, best-effort.
+	_ = docker.RemoveContainer("srv_dns")
 }
 
 // startStaticServer binds the daemon's embedded static file server on the
@@ -315,7 +333,7 @@ func (d *Daemon) startStaticServer() {
 	if d.cfg == nil || d.cfg.Root == "" {
 		return
 	}
-	go func() {
+	d.background.Go(func() {
 		addr := net.JoinHostPort(constants.LocalhostIP, constants.PortStaticStr)
 		for d.ctx.Err() == nil {
 			srv := httpd.New(addr)
@@ -350,7 +368,7 @@ func (d *Daemon) startStaticServer() {
 			case <-time.After(10 * time.Second):
 			}
 		}
-	}()
+	})
 }
 
 // refreshStaticSites re-reads the daemon-served host table after site

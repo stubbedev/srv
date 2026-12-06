@@ -59,7 +59,7 @@ func (d *Daemon) startMetadataWatcher() (*fsnotify.Watcher, error) {
 	d.log("Metadata watcher started (watching %d site dirs)", state.count)
 	d.watching.Store(true)
 
-	go d.watchLoop(w, state)
+	d.background.Go(func() { d.watchLoop(w, state) })
 	return w, nil
 }
 

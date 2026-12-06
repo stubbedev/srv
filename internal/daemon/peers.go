@@ -20,7 +20,7 @@ func (d *Daemon) startPeerDiscovery() {
 	if userCfg.PeerName == "" {
 		return
 	}
-	go func() {
+	d.background.Go(func() {
 		for {
 			err := d.runPeerNode(userCfg.PeerName)
 			if d.ctx.Err() != nil {
@@ -33,7 +33,7 @@ func (d *Daemon) startPeerDiscovery() {
 			case <-time.After(peerRestartDelay):
 			}
 		}
-	}()
+	})
 }
 
 func (d *Daemon) runPeerNode(name peer.Name) error {
