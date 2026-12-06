@@ -190,6 +190,44 @@ func TestIsDNSInput(t *testing.T) {
 	}
 }
 
+// Deleting a DNS-alias redirect file must drop its pinned answer: the zone
+// source used to ignore Remove events, leaving the alias served until some
+// unrelated input changed.
+func TestDNSZoneWatcherDropsRemovedAlias(t *testing.T) {
+	root := setupSrvRoot(t)
+	d, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.cancel)
+
+	upstream := startStubUpstream(t, "10.9.9.9")
+	seedDNSInputs(t, root, upstream)
+	bindTestDNSServer(t, d)
+	d.startDNSZoneSource()
+	if !d.refreshDNSZones() {
+		t.Fatal("refresh with every input resolvable reported incomplete")
+	}
+
+	addr := d.dns.Load().Addr()
+	if got := queryA(t, addr, "alias.test"); got != "127.0.0.1" {
+		t.Fatalf("alias.test = %q, want the pinned 127.0.0.1", got)
+	}
+	alias := filepath.Join(root, "traefik", "conf", constants.RedirectConfigPrefix+"alias"+constants.ExtYAML)
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := queryA(t, addr, "alias.test"); got == "10.9.9.9" {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("alias.test still %q 3s after its redirect file was removed", queryA(t, addr, "alias.test"))
+}
+
 // An alias whose target does not resolve leaves the snapshot incomplete, so
 // the resolution refresher retries on its short interval.
 func TestRefreshDNSZonesReportsUnresolvedAlias(t *testing.T) {

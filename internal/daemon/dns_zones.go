@@ -84,7 +84,7 @@ func (d *Daemon) dnsZoneLoop(w *fsnotify.Watcher) {
 			if !ok {
 				return
 			}
-			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Rename) == 0 || !isDNSInput(event.Name) {
+			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Rename|fsnotify.Remove) == 0 || !isDNSInput(event.Name) {
 				continue
 			}
 			if !pending {
