@@ -21,6 +21,7 @@ import (
 
 	"github.com/stubbedev/srv/internal/constants"
 	"github.com/stubbedev/srv/internal/platform"
+	"github.com/stubbedev/srv/internal/resolvconf"
 	"github.com/stubbedev/srv/internal/shell"
 )
 
@@ -143,7 +144,7 @@ func resolvedBypass(data []byte) *ResolvedBypassError {
 	if isBootstrapResolvConf(contents) {
 		return nil
 	}
-	ns := firstNameserver(contents)
+	ns := resolvconf.FirstNameserver(contents)
 	if ns == constants.SystemdResolvedStubIP {
 		return nil
 	}
@@ -156,7 +157,7 @@ func resolvedBypass(data []byte) *ResolvedBypassError {
 	// the stub file itself, so the file is no evidence of anything but the
 	// listener being disabled — whatever /etc/resolv.conf points at.
 	if stub, err := os.ReadFile(resolvedStubPath); err == nil &&
-		firstNameserver(string(stub)) != constants.SystemdResolvedStubIP {
+		resolvconf.FirstNameserver(string(stub)) != constants.SystemdResolvedStubIP {
 		e.StubListenerDisabled = true
 	}
 	target := filepath.Clean(e.Target)
@@ -260,7 +261,7 @@ func DiagnoseSystemResolution(domains []string) SystemResolution {
 // the platform resolver — macOS routes per domain through /etc/resolver,
 // which only the system API honours.
 func systemResolver(resolv []byte) *net.Resolver {
-	ns := firstNameserver(string(resolv))
+	ns := resolvconf.FirstNameserver(string(resolv))
 	if !platform.IsLinux() || ns == "" {
 		return net.DefaultResolver
 	}

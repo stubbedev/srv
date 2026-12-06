@@ -13,13 +13,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"iter"
 	"net"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/stubbedev/srv/internal/constants"
+	"github.com/stubbedev/srv/internal/resolvconf"
 	"github.com/stubbedev/srv/internal/shell"
 )
 
@@ -147,7 +147,7 @@ var probeResolvConf = loopbackResolvConfAnswers
 // including the expected NXDOMAIN — proves a live resolver, so only silence
 // (a timeout or a refused connection) reads as dead.
 func loopbackResolvConfAnswers(contents []byte) bool {
-	ns := firstNameserver(string(contents))
+	ns := resolvconf.FirstNameserver(string(contents))
 	if ns == "" {
 		return false
 	}
@@ -176,43 +176,13 @@ func sudoSymlink(target, link string) error {
 // address (127.0.0.0/8 IPv4 or ::1 IPv6).
 func loopbackOnlyResolvConf(contents string) bool {
 	seen := false
-	for addr := range nameservers(contents) {
+	for addr := range resolvconf.Nameservers(contents) {
 		seen = true
 		if !isLoopback(addr) {
 			return false
 		}
 	}
 	return seen
-}
-
-// firstNameserver returns the nameserver resolv.conf contents send lookups
-// to first, or "" when none is listed.
-func firstNameserver(contents string) string {
-	for addr := range nameservers(contents) {
-		return addr
-	}
-	return ""
-}
-
-// nameservers yields every `nameserver` address in resolv.conf contents, in
-// file order. It slices the input rather than splitting fields, so walking a
-// file allocates nothing.
-func nameservers(contents string) iter.Seq[string] {
-	return func(yield func(string) bool) {
-		for line := range strings.SplitSeq(contents, "\n") {
-			rest, ok := strings.CutPrefix(strings.TrimSpace(line), "nameserver")
-			if !ok || rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
-				continue
-			}
-			addr := strings.TrimSpace(rest)
-			if i := strings.IndexAny(addr, " \t"); i >= 0 {
-				addr = addr[:i]
-			}
-			if addr != "" && !yield(addr) {
-				return
-			}
-		}
-	}
 }
 
 func isLoopback(addr string) bool {

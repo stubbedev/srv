@@ -63,33 +63,6 @@ func pinBootstrapProbe(t *testing.T, answers bool) {
 	t.Cleanup(func() { probeResolvConf = prev })
 }
 
-func TestNameservers(t *testing.T) {
-	in := "# nameserver 9.9.9.9\nsearch lan\nnameserver\t10.0.0.1 # router\n  nameserver 1.1.1.1\nnameservers 2.2.2.2\nnameserver\n"
-	var got []string
-	for ns := range nameservers(in) {
-		got = append(got, ns)
-	}
-	if want := []string{"10.0.0.1", "1.1.1.1"}; !slices.Equal(got, want) {
-		t.Errorf("nameservers = %v, want %v", got, want)
-	}
-	if first := firstNameserver(in); first != "10.0.0.1" {
-		t.Errorf("firstNameserver = %q", first)
-	}
-	if first := firstNameserver("search lan\n"); first != "" {
-		t.Errorf("firstNameserver(no nameserver) = %q, want empty", first)
-	}
-}
-
-func TestNameserversAllocatesNothing(t *testing.T) {
-	in := "search lan\nnameserver 10.0.0.1\nnameserver 1.1.1.1\n"
-	if n := testing.AllocsPerRun(100, func() {
-		for range nameservers(in) {
-		}
-	}); n != 0 {
-		t.Errorf("walking nameservers allocated %v times", n)
-	}
-}
-
 func TestResolvedBypass(t *testing.T) {
 	stub := "nameserver 127.0.0.53\noptions edns0 trust-ad\n"
 	upstream := "nameserver 192.168.1.1\n"
