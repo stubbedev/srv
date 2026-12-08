@@ -28,14 +28,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@v23
-      - uses: stubbedev/xilo@v2
-        with:
-          url: https://xilos.dev
-          cache: stubbedev/main
       - uses: nix-community/cache-nix-action@v7
         with:
           primary-key: nix-docs-${{ runner.os }}-${{ hashFiles('**/flake.lock', '**/go.sum') }}
           restore-prefixes-first-match: nix-docs-${{ runner.os }}-
+      - uses: stubbedev/xilo@v2
+        with:
+          url: https://xilos.dev
+          cache: stubbedev/main
       - run: nix develop .#docs --command just docs-build
       - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5

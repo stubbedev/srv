@@ -23,10 +23,6 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
       - uses: DeterminateSystems/nix-installer-action@v23
-      - uses: stubbedev/xilo@v2
-        with:
-          url: https://xilos.dev
-          cache: stubbedev/main
       - uses: nix-community/cache-nix-action@v7
         with:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('**/flake.lock', '**/Cargo.lock', '**/go.sum') }}
@@ -36,6 +32,10 @@ jobs:
           purge-created: 0
           purge-primary-key: never
           gc-max-store-size-linux: 5G
+      - uses: stubbedev/xilo@v2
+        with:
+          url: https://xilos.dev
+          cache: stubbedev/main
       - name: nix flake update
         run: |
           set -euo pipefail
