@@ -28,10 +28,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@v23
+      - id: nix
+        shell: bash
+        run: echo "version=$(nix --version | awk '{print $NF}')" >> "$GITHUB_OUTPUT"
       - uses: nix-community/cache-nix-action@v7
         with:
-          primary-key: nix-docs-${{ runner.os }}-${{ hashFiles('**/flake.lock', '**/go.sum') }}
-          restore-prefixes-first-match: nix-docs-${{ runner.os }}-
+          primary-key: nix-${{ steps.nix.outputs.version }}-docs-${{ runner.os }}-${{ hashFiles('**/flake.lock', '**/go.sum') }}
+          restore-prefixes-first-match: nix-${{ steps.nix.outputs.version }}-docs-${{ runner.os }}-
       - uses: stubbedev/xilo@v2
         with:
           url: https://xilos.dev
