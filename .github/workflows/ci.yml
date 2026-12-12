@@ -197,6 +197,8 @@ jobs:
           fetch-depth: 0
 
       - uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          source-tag: v3.24.5
       - id: nix
         shell: bash
         run: echo "version=$(nix --version | awk '{print $NF}')" >> "$GITHUB_OUTPUT"
