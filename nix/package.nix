@@ -27,7 +27,7 @@
             );
           };
 
-          # go-sum: 84a30835fa2fd58d53f87bfc7c4bf22c9b2adbaaa85eb38f7ddb3aaad36e6765
+          # go-sum: d85d76d582b1abeba98f5ba72c1021736cec042cff488c53cff95740d594fde7
           vendorHash = "sha256-cnHYTDcjkd8tp+N2OmwaTGNjYvncP8rPS2UU7SIUUOE=";
 
           # The build sandbox is isolated (no network, no sudo, no host
