@@ -332,7 +332,7 @@ Run diagnostic checks to identify common issues with your srv setup.
 Checks performed:
   - config.yml validity (container engine, upstream DNS, parked paths)
   - Container engine (docker/podman) availability, Compose v2, socket
-  - Required ports (80, 443, 8080)
+  - Required ports (80, 443, 15390)
   - Docker network existence
   - Traefik container status
   - Local SSL certificate validity
