@@ -26,6 +26,8 @@ const (
 const (
 	// DockerComposeFile is the standard docker-compose filename.
 	DockerComposeFile = "docker-compose.yml"
+	// TraefikStaticConfigFile is Traefik's static configuration filename.
+	TraefikStaticConfigFile = "traefik.yml"
 	// MetadataFile is the filename for site metadata.
 	MetadataFile = "metadata.yml"
 	// MetadataSchemaURL is the JSON Schema URL stamped into generated metadata.yml

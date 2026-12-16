@@ -3,6 +3,7 @@ package traefik
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stubbedev/srv/internal/config"
@@ -58,5 +59,32 @@ func TestReconcileVersionNoOps(t *testing.T) {
 	}
 	if did, err := ReconcileVersion("v9"); err != nil || did {
 		t.Errorf("marker match: did=%v err=%v, want (false,nil)", did, err)
+	}
+}
+
+func TestEdgeChangeOf(t *testing.T) {
+	same, other := []byte("a"), []byte("b")
+	cases := []struct {
+		name                        string
+		composeBefore, composeAfter []byte
+		staticBefore, staticAfter   []byte
+		want                        edgeChange
+		wantArgs                    []string
+	}{
+		{"nothing changed", same, same, same, same, edgeUnchanged, nil},
+		{"static config only", same, same, same, other, edgeStaticConfig, []string{"restart"}},
+		{"compose only", same, other, same, same, edgeComposeDefinition, []string{"up", "-d"}},
+		{"both", same, other, same, other, edgeComposeDefinition, []string{"up", "-d"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := edgeChangeOf(c.composeBefore, c.composeAfter, c.staticBefore, c.staticAfter)
+			if got != c.want {
+				t.Errorf("edgeChangeOf = %v, want %v", got, c.want)
+			}
+			if args := edgeApplyArgs(got); strings.Join(args, " ") != strings.Join(c.wantArgs, " ") {
+				t.Errorf("edgeApplyArgs = %v, want %v", args, c.wantArgs)
+			}
+		})
 	}
 }

@@ -54,8 +54,7 @@ func SetupDashboardProxy() error {
 	}
 
 	domain := constants.TraefikDashboardDomain
-	name := constants.TraefikDashboardProxyName
-	proxySiteName := constants.ProxyCertSitePrefix + name
+	proxySiteName := constants.ProxyCertSitePrefix + constants.TraefikDashboardProxyName
 
 	if _, err := EnsureLocalCert(proxySiteName, []string{domain}, false); err != nil {
 		return fmt.Errorf("failed to generate certificate for %s: %w", domain, err)
@@ -63,7 +62,7 @@ func SetupDashboardProxy() error {
 	if err := RegisterLocalDomain(domain, false); err != nil {
 		return fmt.Errorf("failed to register DNS for %s: %w", domain, err)
 	}
-	if err := writeDashboardProxyConfig(cfg, name, domain); err != nil {
+	if err := writeDashboardProxyConfig(cfg); err != nil {
 		return err
 	}
 	if err := UpdateDynamicConfig(); err != nil {
@@ -72,9 +71,30 @@ func SetupDashboardProxy() error {
 	return nil
 }
 
+// dashboardProxyConfigPath is where writeDashboardProxyConfig puts the
+// dashboard proxy route.
+func dashboardProxyConfigPath(cfg *config.Config) string {
+	return filepath.Join(cfg.TraefikConfDir(), constants.ProxyConfigPrefix+constants.TraefikDashboardProxyName+constants.ExtYAML)
+}
+
+// refreshDashboardProxyConfig rewrites the dashboard proxy route from the
+// current constants when `srv install` set one up, so an upgrade that moves
+// the dashboard port does not leave the route pointing at the old one.
+func refreshDashboardProxyConfig(cfg *config.Config) error {
+	if _, err := os.Stat(dashboardProxyConfigPath(cfg)); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("check dashboard proxy config: %w", err)
+	}
+	return writeDashboardProxyConfig(cfg)
+}
+
 // writeDashboardProxyConfig writes the Traefik router/service YAML for the
 // dashboard proxy to the conf directory.
-func writeDashboardProxyConfig(cfg *config.Config, name, domain string) error {
+func writeDashboardProxyConfig(cfg *config.Config) error {
+	name := constants.TraefikDashboardProxyName
+	domain := constants.TraefikDashboardDomain
 	type Server struct {
 		URL string `yaml:"url"`
 	}
@@ -131,7 +151,7 @@ func writeDashboardProxyConfig(cfg *config.Config, name, domain string) error {
 		name, domain, data,
 	)
 
-	proxyFile := filepath.Join(cfg.TraefikConfDir(), constants.ProxyConfigPrefix+name+constants.ExtYAML)
+	proxyFile := dashboardProxyConfigPath(cfg)
 	// Traefik watches the conf dir; a truncated read silently drops this router.
 	return fsutil.AtomicWriteFile(proxyFile, []byte(content), constants.FilePermDefault)
 }

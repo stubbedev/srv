@@ -7,10 +7,11 @@
 // but leaves the old config in place, so new behaviour does not take effect
 // until the user re-runs `srv install`. ReconcileVersion closes that gap on
 // first use after an upgrade, keyed off a version marker — as a seamless
-// in-place update: it rewrites the config files (Traefik and dnsmasq hot-reload
-// those, no container disruption) and only brings the stack up when the compose
-// definition itself changed, via plain `up -d` so unchanged containers keep
-// running untouched.
+// in-place update: it rewrites the config files (Traefik hot-reloads the
+// dynamic ones, no container disruption), restarts Traefik only when its static
+// traefik.yml changed (Traefik reads that once, at start), and brings the stack
+// up only when the compose definition itself changed, via plain `up -d` so
+// unchanged containers keep running untouched.
 package traefik
 
 import (
@@ -82,6 +83,8 @@ func ReconcileVersion(version string) (reconciled bool, err error) {
 	// apply with zero container disruption.
 	composePath := cfg.TraefikComposePath()
 	composeBefore, _ := os.ReadFile(composePath)
+	staticPath := cfg.TraefikStaticConfigPath()
+	staticBefore, _ := os.ReadFile(staticPath)
 
 	// Re-render config from the new binary's templates. EnsureConfig is
 	// idempotent and skips unchanged files. The persisted ACME email is reused
@@ -96,10 +99,17 @@ func ReconcileVersion(version string) (reconciled bool, err error) {
 	// --force-recreate — so docker recreates only the service(s) whose
 	// definition actually changed and leaves everything else running. When the
 	// compose is unchanged the containers are not touched at all.
+	if err := refreshDashboardProxyConfig(cfg); err != nil {
+		return false, fmt.Errorf("reconcile dashboard proxy: %w", err)
+	}
+
 	composeAfter, _ := os.ReadFile(composePath)
-	if IsRunning() && string(composeBefore) != string(composeAfter) {
-		if err := docker.Compose(cfg.TraefikDir, "up", "-d"); err != nil {
-			return false, fmt.Errorf("apply edge container changes: %w", err)
+	staticAfter, _ := os.ReadFile(staticPath)
+	if IsRunning() {
+		if args := edgeApplyArgs(edgeChangeOf(composeBefore, composeAfter, staticBefore, staticAfter)); args != nil {
+			if err := docker.Compose(cfg.TraefikDir, args...); err != nil {
+				return false, fmt.Errorf("apply edge container changes: %w", err)
+			}
 		}
 	}
 
@@ -107,4 +117,41 @@ func ReconcileVersion(version string) (reconciled bool, err error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// edgeChange is what an upgrade changed in the files the running edge
+// containers were started from.
+type edgeChange int
+
+const (
+	// edgeUnchanged: nothing the containers read at start changed.
+	edgeUnchanged edgeChange = iota
+	// edgeStaticConfig: only traefik.yml changed; Traefik must restart to read it.
+	edgeStaticConfig
+	// edgeComposeDefinition: the compose definition changed; `up -d` recreates
+	// the changed services, which also makes Traefik reread traefik.yml.
+	edgeComposeDefinition
+)
+
+func edgeChangeOf(composeBefore, composeAfter, staticBefore, staticAfter []byte) edgeChange {
+	if string(composeBefore) != string(composeAfter) {
+		return edgeComposeDefinition
+	}
+	if string(staticBefore) != string(staticAfter) {
+		return edgeStaticConfig
+	}
+	return edgeUnchanged
+}
+
+// edgeApplyArgs is the compose invocation that applies change, or nil when
+// nothing needs to run.
+func edgeApplyArgs(change edgeChange) []string {
+	switch change {
+	case edgeComposeDefinition:
+		return []string{"up", "-d"}
+	case edgeStaticConfig:
+		return []string{"restart"}
+	default:
+		return nil
+	}
 }

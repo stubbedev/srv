@@ -272,7 +272,7 @@ func EnsureConfig(email string) error {
 	}
 
 	// Write or merge traefik.yml
-	traefikPath := filepath.Join(cfg.TraefikConfDir(), "traefik.yml")
+	traefikPath := cfg.TraefikStaticConfigPath()
 	if err := writeOrMergeTraefikYML(traefikPath, cfg.NetworkName, email); err != nil {
 		return err
 	}
@@ -411,7 +411,7 @@ func SetMetricsExporter(enabled bool) (changed bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	path := filepath.Join(cfg.TraefikConfDir(), "traefik.yml")
+	path := cfg.TraefikStaticConfigPath()
 	doc := map[string]any{}
 	data, err := os.ReadFile(path)
 	switch {

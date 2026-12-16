@@ -126,6 +126,11 @@ func (c *Config) TraefikComposePath() string {
 	return filepath.Join(c.TraefikDir, constants.DockerComposeFile)
 }
 
+// TraefikStaticConfigPath returns the path to Traefik's static configuration.
+func (c *Config) TraefikStaticConfigPath() string {
+	return filepath.Join(c.TraefikConfDir(), constants.TraefikStaticConfigFile)
+}
+
 // TraefikConfDir returns the path to traefik's conf directory.
 func (c *Config) TraefikConfDir() string {
 	return filepath.Join(c.TraefikDir, constants.ConfSubdir)
