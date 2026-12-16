@@ -252,9 +252,9 @@ func prometheusYAML() string {
 	// Linux: prometheus runs in host-network mode (like Traefik) and reaches
 	// Traefik's metrics endpoint on the loopback. Mac/Windows: prometheus is
 	// on the srv network and reaches Traefik by container name.
-	traefikTarget := "srv-traefik:8080"
+	traefikTarget := "srv-traefik:" + constants.PortDashboardStr
 	if isLinux() {
-		traefikTarget = "127.0.0.1:8080"
+		traefikTarget = constants.LocalhostIP + ":" + constants.PortDashboardStr
 	}
 
 	var doc promConfig
@@ -303,7 +303,7 @@ func composeYAML(networkName string) string {
 
 // composeYAMLHost renders the Linux stack. Both services use host networking —
 // the same model srv uses for Traefik — so prometheus can scrape Traefik on
-// 127.0.0.1:8080 and Traefik can route to the UIs on the loopback. Each UI is
+// the dashboard port and Traefik can route to the UIs on the loopback. Each UI is
 // pinned to a loopback bind address + non-standard port so it is reachable by
 // host-network Traefik without being exposed off-host or clashing with the
 // usual :3000 / :9090 dev-server ports.

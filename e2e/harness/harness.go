@@ -9,7 +9,7 @@
 // Tests are gated behind `//go:build e2e` so the default `go test ./...`
 // skips them. Run with `go test -tags=e2e ./e2e/...` (or `just test-e2e`).
 //
-// The suite needs the host ports Traefik binds (80/443/88/8080) to be free,
+// The suite needs the host ports Traefik binds (80/443/88/15390) to be free,
 // so it self-skips when they're already in use (e.g. a developer running
 // srv locally). CI runs on a clean host where they're available.
 package harness

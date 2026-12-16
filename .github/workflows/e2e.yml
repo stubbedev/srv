@@ -4,7 +4,7 @@ name: e2e
 # daemon service units in a throwaway systemd container. e2e/run.sh runs the
 # test process itself inside the Dockerfile.dev image, never on the runner;
 # it drives the runner's engine through its socket and needs free ports
-# 80/443/88/8080, so the suite has its own workflow on a clean ubuntu-latest
+# 80/443/88/15390, so the suite has its own workflow on a clean ubuntu-latest
 # runner. Gated behind the `e2e` build tag, one leg per engine.
 
 on:

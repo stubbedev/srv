@@ -235,7 +235,7 @@ test:
 # daemon service units in a throwaway systemd container. e2e/run.sh keeps the
 # repository at the same path in the container and on the host, so the bind
 # mounts srv hands the engine resolve to the same files. Needs a Linux host
-# with a container engine and free ports 80/443/88/8080; the routing tests
+# with a container engine and free ports 80/443/88/15390; the routing tests
 # self-skip when those ports are taken. Extra args go to `go test`.
 #
 # ENGINE picks which engine the suite drives — the same SRV_CONTAINER_ENGINE

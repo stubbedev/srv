@@ -8,13 +8,14 @@ import (
 	"testing"
 
 	"github.com/stubbedev/srv/internal/config"
+	"github.com/stubbedev/srv/internal/constants"
 	"github.com/stubbedev/srv/internal/docker"
 	"github.com/stubbedev/srv/internal/platform"
 	"github.com/stubbedev/srv/internal/shell/shelltest"
 )
 
 func TestDashboardURLs(t *testing.T) {
-	if got := DashboardURL(); !strings.Contains(got, ":8080") {
+	if got := DashboardURL(); !strings.Contains(got, ":"+constants.PortDashboardStr+"/") {
 		t.Errorf("DashboardURL = %q", got)
 	}
 	if got := DashboardLocalURL(); !strings.HasPrefix(got, "https://") {

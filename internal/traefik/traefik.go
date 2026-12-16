@@ -52,6 +52,8 @@ entryPoints:
     address: ":443"
   internal:
     address: ":88"
+  traefik:
+    address: ":15390"
 
 providers:
   # endpoint and network are filled in per machine by renderTraefikTemplate: a
@@ -484,6 +486,7 @@ func renderTraefikTemplate(networkName, email string) ([]byte, error) {
 		{"entryPoints.web.address", constants.BindHTTP},
 		{"entryPoints.websecure.address", constants.BindHTTPS},
 		{"entryPoints.internal.address", constants.BindInternal},
+		{"entryPoints." + constants.EntryPointDashboard + ".address", constants.BindDashboard},
 	} {
 		if err := yamlpatch.SetPath(&doc, bind.path, bind.val); err != nil {
 			return nil, fmt.Errorf("failed to set %s: %w", bind.path, err)
@@ -537,7 +540,7 @@ func mergeTraefikConfigs(existing, template map[string]any) map[string]any {
 }
 
 // mergeEntryPoints merges entryPoints configs.
-// Preserves user-added entrypoints, ensures web/websecure/internal exist from template.
+// Preserves user-added entrypoints, ensures web/websecure/internal/traefik exist from template.
 func mergeEntryPoints(existing, template map[string]any) map[string]any {
 	result := make(map[string]any)
 
@@ -548,7 +551,7 @@ func mergeEntryPoints(existing, template map[string]any) map[string]any {
 
 	// Ensure the srv-managed entrypoints from the template are present.
 	if templateEP, ok := template["entryPoints"].(map[string]any); ok {
-		for _, name := range []string{"web", "websecure", constants.EntryPointInternal} {
+		for _, name := range []string{"web", "websecure", constants.EntryPointInternal, constants.EntryPointDashboard} {
 			if v, ok := templateEP[name]; ok {
 				result[name] = v
 			}

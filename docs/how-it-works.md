@@ -3,7 +3,7 @@
 - **Traefik** (pinned to `v3.7`) terminates TLS on :80 and :443 and
   routes by `Host` rule from generated file-provider configs in
   `~/.config/srv/traefik/conf/`. Its dashboard is at
-  `http://127.0.0.1:8080/dashboard/`.
+  `http://127.0.0.1:15390/dashboard/`.
 - **Local TLS** (`--local`): certificates from srv's vendored
   [mkcert](https://github.com/FiloSottile/mkcert) CA, trusted by the
   system and browsers.

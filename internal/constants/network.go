@@ -21,8 +21,11 @@ const (
 	PortHTTP = 80
 	// PortHTTPS is the standard HTTPS port.
 	PortHTTPS = 443
-	// PortDashboard is the Traefik dashboard port.
-	PortDashboard = 8080
+	// PortDashboard is the port of Traefik's insecure API, dashboard and
+	// metrics. On Linux Traefik runs in host-network mode, so this port is
+	// taken from every other service on the machine; like PortDNS it is high
+	// and unassigned so no app's own dev server collides with it.
+	PortDashboard = 15390
 	// PortInternal is the plain-HTTP "internal" entrypoint port. Used by sites
 	// that opt into the internal listener (typically for container→host calls
 	// that skip TLS verification).
@@ -52,7 +55,7 @@ const (
 const (
 	PortHTTPStr      = "80"
 	PortHTTPSStr     = "443"
-	PortDashboardStr = "8080"
+	PortDashboardStr = "15390"
 	PortInternalStr  = "88"
 	PortDNSStr       = "15353"
 	PortStaticStr    = "15380"

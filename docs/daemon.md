@@ -58,7 +58,7 @@ srv doctor [--fix-perms]
 ```
 
 `srv doctor` checks the user config, the container engine and Compose v2,
-the firewall, port availability (80, 443, 8080), which unit supervises the
+the firewall, port availability (80, 443, 15390), which unit supervises the
 daemon (and whether two do), the srv Docker network,
 the Traefik container, srv's DNS server and whether the system resolver
 routes to it, whether the local CA is trusted by the system trust store,

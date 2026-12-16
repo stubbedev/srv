@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stubbedev/srv/internal/constants"
 )
 
 // ---------------------------------------------------------------------------
@@ -137,6 +139,29 @@ func TestMergeEntryPoints_OverridesWebWebsecure(t *testing.T) {
 	}
 	if web["address"] != ":80" {
 		t.Errorf("expected web address :80 from template, got %v", web["address"])
+	}
+}
+
+func TestMergeEntryPoints_MovesAnExistingDashboardToTheTemplatePort(t *testing.T) {
+	existing := map[string]any{
+		"entryPoints": map[string]any{
+			constants.EntryPointDashboard: map[string]any{"address": ":8080"},
+		},
+	}
+	template := map[string]any{
+		"entryPoints": map[string]any{
+			constants.EntryPointDashboard: map[string]any{"address": constants.BindDashboard},
+		},
+	}
+
+	result := mergeEntryPoints(existing, template)
+
+	dashboard, ok := result[constants.EntryPointDashboard].(map[string]any)
+	if !ok {
+		t.Fatal("dashboard entrypoint missing or wrong type")
+	}
+	if dashboard["address"] != constants.BindDashboard {
+		t.Errorf("expected dashboard address %s from template, got %v", constants.BindDashboard, dashboard["address"])
 	}
 }
 

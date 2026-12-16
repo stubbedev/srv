@@ -6,6 +6,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/stubbedev/srv/internal/constants"
 	"github.com/stubbedev/srv/internal/engine"
 	"github.com/stubbedev/srv/internal/ops"
 )
@@ -28,6 +29,27 @@ func TestRenderTraefikTemplatePositive(t *testing.T) {
 	email := m["certificatesResolvers"].(map[string]any)["letsencrypt"].(map[string]any)["acme"].(map[string]any)["email"]
 	if email != "ops@example.com" {
 		t.Errorf("email = %v, want ops@example.com", email)
+	}
+}
+
+// The insecure API is served on Traefik's reserved "traefik" entrypoint; left
+// undeclared it defaults to :8080, which host-network Traefik would take from
+// every other service on the machine.
+func TestRenderTraefikTemplateBindsDashboardToItsOwnPort(t *testing.T) {
+	out, err := renderTraefikTemplate("srv-network", "ops@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := yaml.Unmarshal(out, &m); err != nil {
+		t.Fatal(err)
+	}
+	dashboard, ok := m["entryPoints"].(map[string]any)[constants.EntryPointDashboard].(map[string]any)
+	if !ok {
+		t.Fatalf("entryPoints.%s missing:\n%s", constants.EntryPointDashboard, out)
+	}
+	if dashboard["address"] != constants.BindDashboard {
+		t.Errorf("dashboard address = %v, want %s", dashboard["address"], constants.BindDashboard)
 	}
 }
 

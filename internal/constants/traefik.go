@@ -12,6 +12,9 @@ const (
 	// EntryPointInternal is the plain-HTTP entrypoint used for in-cluster /
 	// host-internal traffic that bypasses TLS.
 	EntryPointInternal = "internal"
+	// EntryPointDashboard is the entrypoint Traefik serves its insecure API,
+	// dashboard and metrics on; Traefik reserves the name.
+	EntryPointDashboard = "traefik"
 	// ListenerInternal is the metadata.yml `listeners` entry that maps to the
 	// internal entrypoint.
 	ListenerInternal = "internal"
@@ -56,6 +59,8 @@ const (
 	BindHTTPS = ":443"
 	// BindInternal is the binding address for the plain-HTTP internal entrypoint.
 	BindInternal = ":88"
+	// BindDashboard is the binding address for the dashboard entrypoint.
+	BindDashboard = ":" + PortDashboardStr
 )
 
 // Traefik port mappings for docker-compose.
@@ -65,7 +70,7 @@ const (
 	// PortMapHTTPS is the HTTPS port mapping.
 	PortMapHTTPS = "443:443"
 	// PortMapDashboard is the dashboard port mapping.
-	PortMapDashboard = "8080:8080"
+	PortMapDashboard = PortDashboardStr + ":" + PortDashboardStr
 	// PortMapInternal is the plain-HTTP internal entrypoint mapping.
 	PortMapInternal = "88:88"
 	// AccessLogBufferSizeDefault is the access-log buffer size rendered into

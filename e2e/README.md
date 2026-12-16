@@ -36,7 +36,7 @@ Anything that touches a service manager (`srv daemon install`, `uninstall`,
 ## Requirements
 
 - **A Linux host** with docker (the runner) and the engine under test.
-- **Free host ports 80/443/88/8080** for the routing suites. They self-skip
+- **Free host ports 80/443/88/15390** for the routing suites. They self-skip
   (not fail) when a port is already in use, so running `srv` locally won't
   make the suite red.
 

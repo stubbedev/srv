@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stubbedev/srv/internal/config"
+	"github.com/stubbedev/srv/internal/constants"
 )
 
 func setLinux(t *testing.T, v bool) {
@@ -180,14 +181,14 @@ func TestWriteStackMkdirErr(t *testing.T) {
 
 func TestPrometheusYAMLLinuxTarget(t *testing.T) {
 	setLinux(t, true)
-	if !strings.Contains(prometheusYAML(), "127.0.0.1:8080") {
+	if !strings.Contains(prometheusYAML(), constants.LocalhostIP+":"+constants.PortDashboardStr) {
 		t.Error("Linux scrape target wrong")
 	}
 }
 
 func TestPrometheusYAMLDarwinTarget(t *testing.T) {
 	setLinux(t, false)
-	if !strings.Contains(prometheusYAML(), "srv-traefik:8080") {
+	if !strings.Contains(prometheusYAML(), "srv-traefik:"+constants.PortDashboardStr) {
 		t.Error("non-Linux scrape target wrong")
 	}
 }
