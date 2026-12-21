@@ -38,7 +38,7 @@ func (d *Daemon) startDNSZoneSource() {
 			continue
 		}
 		seen[dir] = true
-		dirs = append(dirs, dir)
+		dirs = append(dirs, fsd.Literal(dir))
 	}
 	w, err := fsd.New(
 		fsd.WithPaths(dirs...),
@@ -48,7 +48,10 @@ func (d *Daemon) startDNSZoneSource() {
 		d.log("DNS zone source unavailable (file changes apply on restart): %v", err)
 		return
 	}
-	d.background.Go(func() { d.dnsZoneLoop(w) })
+	d.background.Go(func() {
+		defer func() { _ = w.Close() }()
+		d.dnsZoneLoop(w.Events(), w.Errors())
+	})
 }
 
 // isDNSInput reports whether a changed file is one of the structured DNS
@@ -69,9 +72,7 @@ func isDNSInput(path string) bool {
 
 // dnsZoneLoop drains watcher events and rebuilds the zone snapshot,
 // debounced, until the daemon context is done.
-func (d *Daemon) dnsZoneLoop(w *fsd.Watcher) {
-	defer func() { _ = w.Close() }()
-
+func (d *Daemon) dnsZoneLoop(events <-chan fsd.Event, errs <-chan error) {
 	debounce := time.NewTimer(dnsZoneDebounce)
 	if !debounce.Stop() {
 		<-debounce.C
@@ -87,12 +88,12 @@ func (d *Daemon) dnsZoneLoop(w *fsd.Watcher) {
 		select {
 		case <-d.ctx.Done():
 			return
-		case _, ok := <-w.Events():
+		case _, ok := <-events:
 			if !ok {
 				return
 			}
 			markPending()
-		case err, ok := <-w.Errors():
+		case err, ok := <-errs:
 			if !ok {
 				return
 			}

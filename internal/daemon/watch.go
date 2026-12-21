@@ -5,6 +5,7 @@
 package daemon
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,7 +57,10 @@ func (d *Daemon) startMetadataWatcher() (*fsd.Watcher, error) {
 	d.log("Metadata watcher started (watching %d site dirs)", state.count)
 	d.watching.Store(true)
 
-	d.background.Go(func() { d.watchLoop(w, state) })
+	d.background.Go(func() {
+		defer func() { _ = w.Close() }()
+		d.watchLoop(state, w.Events(), w.Errors())
+	})
 	return w, nil
 }
 
@@ -64,23 +68,31 @@ func (d *Daemon) startMetadataWatcher() (*fsd.Watcher, error) {
 // and forgetSite bookkeeping reflect the starting set. New sites added later
 // are counted when their Create event lands under SitesDir.
 func (s *watchState) addExistingSites(sitesDir string) error {
-	entries, err := readDirSafe(sitesDir)
+	names, err := siteDirNames(sitesDir)
 	if err != nil {
 		return err
 	}
+	s.count += len(names)
+	return nil
+}
+
+func siteDirNames(sitesDir string) ([]string, error) {
+	entries, err := readDirSafe(sitesDir)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
 	for _, entry := range entries {
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), "_") {
 			continue
 		}
-		s.count++
+		names = append(names, entry.Name())
 	}
-	return nil
+	return names, nil
 }
 
 // watchLoop drains fsd events and dispatches debounced reloads.
-func (d *Daemon) watchLoop(w *fsd.Watcher, state *watchState) {
-	defer func() { _ = w.Close() }()
-
+func (d *Daemon) watchLoop(state *watchState, events <-chan fsd.Event, errs <-chan error) {
 	for {
 		select {
 		case <-d.ctx.Done():
@@ -88,18 +100,54 @@ func (d *Daemon) watchLoop(w *fsd.Watcher, state *watchState) {
 			// reload (and a compose up) after shutdown has unwound the daemon.
 			state.stopAllTimers()
 			return
-		case err, ok := <-w.Errors():
+		case err, ok := <-errs:
 			if !ok {
 				return
 			}
 			d.log("Watcher error: %v", err)
-		case event, ok := <-w.Events():
+			if errors.Is(err, fsd.ErrOverflow) {
+				d.rescanSites(state)
+			}
+		case event, ok := <-events:
 			if !ok {
 				return
 			}
 			d.handleWatchEvent(state, event)
 		}
 	}
+}
+
+func (d *Daemon) rescanSites(state *watchState) {
+	names, err := siteDirNames(d.cfg.SitesDir)
+	if err != nil {
+		d.log("Site rescan: %v", err)
+		return
+	}
+	live := make(map[string]bool, len(names))
+	for _, name := range names {
+		live[name] = true
+	}
+	state.mu.Lock()
+	state.count = len(names)
+	for name, t := range state.timers {
+		if !live[name] {
+			t.Stop()
+			delete(state.timers, name)
+		}
+	}
+	state.mu.Unlock()
+	state.reloadMu.Range(func(key, _ any) bool {
+		if name, ok := key.(string); ok && !live[name] {
+			state.reloadMu.Delete(key)
+		}
+		return true
+	})
+	for _, name := range names {
+		state.scheduleReload(name, watchDebounce, func() {
+			d.reloadSite(state, name)
+		})
+	}
+	d.refreshAfterMetadataChange()
 }
 
 // handleWatchEvent processes a single fsd event.

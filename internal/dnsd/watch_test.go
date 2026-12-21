@@ -94,7 +94,7 @@ func TestWatchWatchesZoneDirectoryAndFeedsEventsToLoop(t *testing.T) {
 	// The zone files and the uplink file share a directory here, so exactly
 	// one Add is right: the directory, not the files (an inode watch dies on
 	// rename-over).
-	if got := fw.adds(); !slices.Equal(got, []string{dir}) {
+	if got := fw.adds(); !slices.Equal(got, []string{fsd.Literal(dir)}) {
 		t.Fatalf("watched %v, want exactly the zone files' directory [%s]", got, dir)
 	}
 
@@ -110,6 +110,12 @@ func TestWatchWatchesZoneDirectoryAndFeedsEventsToLoop(t *testing.T) {
 // point being that the loop must not depend on which ones a backend sends.
 func loopServer(t *testing.T, hosts string) (s *Server, hostsPath string, events chan fsd.Event) {
 	t.Helper()
+	s, hostsPath, events, _ = loopServerWithErrors(t, hosts)
+	return s, hostsPath, events
+}
+
+func loopServerWithErrors(t *testing.T, hosts string) (s *Server, hostsPath string, events chan fsd.Event, errs chan error) {
+	t.Helper()
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "dnsmasq.conf")
 	hostsPath = filepath.Join(dir, "dnsmasq.hosts")
@@ -124,10 +130,11 @@ func loopServer(t *testing.T, hosts string) (s *Server, hostsPath string, events
 		t.Fatal(err)
 	}
 	events = make(chan fsd.Event)
+	errs = make(chan error)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = s.watchLoop(events, make(chan error))
+		_ = s.watchLoop(events, errs)
 	}()
 	t.Cleanup(func() {
 		// Never served, so skip Shutdown's graceful wait on Serve.
@@ -136,7 +143,7 @@ func loopServer(t *testing.T, hosts string) (s *Server, hostsPath string, events
 		_ = s.conn.PacketConn.Close()
 		_ = s.tcp.Listener.Close()
 	})
-	return s, hostsPath, events
+	return s, hostsPath, events, errs
 }
 
 // renameOver replaces path the way fsutil.AtomicWriteFile does.
@@ -211,6 +218,30 @@ func TestWatchLoopSkipsReloadWhenUnchanged(t *testing.T) {
 	if s.fallback.Load() != before {
 		t.Error("zones reloaded although neither file changed")
 	}
+}
+
+func TestWatchLoopReloadsOnOverflowWhenStampsMatch(t *testing.T) {
+	s, hostsPath, events, errs := loopServerWithErrors(t, "127.0.0.1 aaaa.test\n")
+	events <- fsd.Event{Path: filepath.Join(filepath.Dir(hostsPath), "unrelated"), Kind: fsd.Create}
+	fi, err := os.Stat(hostsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(hostsPath, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("127.0.0.1 bbbb.test\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(hostsPath, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	errs <- fsd.ErrOverflow
+	waitFor(t, "overflow did not force a reload", func() bool { return hasExact(s, "bbbb.test.") })
 }
 
 // A rename-over that keeps size and mtime is still a new file.

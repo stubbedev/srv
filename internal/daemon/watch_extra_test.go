@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -202,5 +203,75 @@ func TestStopAllTimersCancelsPendingReloads(t *testing.T) {
 	defer state.mu.Unlock()
 	if len(state.timers) != 0 {
 		t.Errorf("timers = %d entries, want 0", len(state.timers))
+	}
+}
+
+func TestWatchLoopOverflowRescansSites(t *testing.T) {
+	d, err := newDaemonForTest(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(d.cfg.SitesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, "index.html"), []byte("news site"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := site.WriteSiteMetadata("news", site.SiteMetadata{
+		Type:         site.SiteTypeStatic,
+		Domains:      []string{"news.test"},
+		ProjectPath:  project,
+		DaemonServed: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httpd.New("127.0.0.1:0")
+	t.Cleanup(srv.Shutdown)
+	d.static.Store(srv)
+
+	state := &watchState{timers: map[string]*time.Timer{}}
+	state.timers["ghost"] = time.AfterFunc(time.Hour, func() {})
+	state.reloadMu.Store("ghost", &sync.Mutex{})
+
+	events := make(chan fsd.Event)
+	errs := make(chan error)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.watchLoop(state, events, errs)
+	}()
+	t.Cleanup(func() {
+		d.cancel()
+		<-done
+	})
+
+	errs <- fsd.ErrOverflow
+	events <- fsd.Event{Path: filepath.Join(d.cfg.Root, "unrelated.txt"), Kind: fsd.Modify}
+
+	state.mu.Lock()
+	count := state.count
+	_, newsPending := state.timers["news"]
+	_, ghostPending := state.timers["ghost"]
+	state.mu.Unlock()
+	if count != 1 {
+		t.Errorf("count = %d after rescan, want 1", count)
+	}
+	if !newsPending {
+		t.Error("rescan did not schedule a reload for news")
+	}
+	if ghostPending {
+		t.Error("rescan kept the timer of a vanished site")
+	}
+	if _, ok := state.reloadMu.Load("ghost"); ok {
+		t.Error("rescan kept the reload mutex of a vanished site")
+	}
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://news.test/", nil)
+	req.Host = "news.test"
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "news site" {
+		t.Errorf("after overflow: code=%d body=%q, static host table was not refreshed", rec.Code, rec.Body.String())
 	}
 }

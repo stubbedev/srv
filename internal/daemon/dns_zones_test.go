@@ -9,6 +9,7 @@ import (
 	"time"
 
 	miekg "github.com/miekg/dns"
+	"github.com/stubbedev/fsd"
 
 	"github.com/stubbedev/srv/internal/constants"
 	"github.com/stubbedev/srv/internal/dnsd"
@@ -247,4 +248,45 @@ func TestRefreshDNSZonesReportsUnresolvedAlias(t *testing.T) {
 	if d.refreshDNSZones() {
 		t.Error("refresh with an unresolvable alias target reported complete")
 	}
+}
+
+func TestDNSZoneLoopOverflowRebuildsSnapshot(t *testing.T) {
+	root := setupSrvRoot(t)
+	d, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	upstream := startStubUpstream(t, "10.9.9.9")
+	seedDNSInputs(t, root, upstream)
+	bindTestDNSServer(t, d)
+	d.refreshDNSZones()
+
+	events := make(chan fsd.Event)
+	errs := make(chan error)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.dnsZoneLoop(events, errs)
+	}()
+	t.Cleanup(func() {
+		d.cancel()
+		<-done
+	})
+
+	addr := d.dns.Load().Addr()
+	registry := filepath.Join(root, "traefik", constants.LocalDomainsFile)
+	if err := os.WriteFile(registry, []byte("exact.test\n*.wild.test\nlate.test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	errs <- fsd.ErrOverflow
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := queryA(t, addr, "late.test"); got == "127.0.0.1" {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("late.test still %q 3s after an overflow; the zone source did not rebuild", queryA(t, addr, "late.test"))
 }

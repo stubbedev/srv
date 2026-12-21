@@ -373,15 +373,15 @@ func (s *Server) Watch() error {
 	// Atomic writes replace the file, so watch the directories, not the
 	// files: watching an inode that gets renamed away watches nothing.
 	confDir, hostsDir := filepath.Dir(s.confPath), filepath.Dir(s.hostsPath)
-	dirs := []string{confDir}
+	dirs := []string{fsd.Literal(confDir)}
 	if hostsDir != confDir {
-		dirs = append(dirs, hostsDir)
+		dirs = append(dirs, fsd.Literal(hostsDir))
 	}
 	// The uplink file only exists on systemd-resolved hosts; elsewhere the
 	// default upstreams never change. fsd still accepts the missing path and
 	// starts watching it if it appears later.
 	if uplinkDir := filepath.Dir(s.uplinkPath); uplinkDir != confDir && uplinkDir != hostsDir {
-		dirs = append(dirs, uplinkDir)
+		dirs = append(dirs, fsd.Literal(uplinkDir))
 	}
 	if err := watcher.Add(dirs...); err != nil {
 		return fmt.Errorf("watch DNS inputs: %w", err)
@@ -447,6 +447,7 @@ func (s *Server) watchLoop(events <-chan fsd.Event, errs <-chan error) error {
 		<-debounce.C
 	}
 	pending := false
+	force := false
 	markDirty := func() {
 		if !pending {
 			pending = true
@@ -473,13 +474,17 @@ func (s *Server) watchLoop(events <-chan fsd.Event, errs <-chan error) error {
 			// An overflowed or failing watcher may have dropped events:
 			// lean on the stat poll from here on.
 			poll.Reset(min(pollIntervalDegraded, s.pollEvery))
+			if errors.Is(err, fsd.ErrOverflow) {
+				force = true
+				markDirty()
+			}
 		case <-poll.C:
 			// The safety net for events the platform never delivered.
 			markDirty()
 		case <-debounce.C:
 			pending = false
 			cur := s.statZones()
-			if cur.equal(stamps) {
+			if !force && cur.equal(stamps) {
 				continue
 			}
 			if err := s.Reload(); err != nil {
@@ -490,6 +495,7 @@ func (s *Server) watchLoop(events <-chan fsd.Event, errs <-chan error) error {
 				continue
 			}
 			stamps = cur
+			force = false
 		}
 	}
 }
