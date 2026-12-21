@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
+	"github.com/stubbedev/fsd"
 
 	"github.com/stubbedev/srv/internal/constants"
 	"github.com/stubbedev/srv/internal/site"
@@ -36,24 +36,21 @@ type watchState struct {
 // startMetadataWatcher launches a goroutine that watches the sites directory
 // for metadata.yml writes and dispatches site.Reload for each change. Returns
 // the underlying watcher so the caller can close it on shutdown.
-func (d *Daemon) startMetadataWatcher() (*fsnotify.Watcher, error) {
-	w, err := fsnotify.NewWatcher()
+func (d *Daemon) startMetadataWatcher() (*fsd.Watcher, error) {
+	// The base-dir stat keeps a missing sites directory a startup error, while
+	// the two patterns cover site directories (created/removed) and metadata.yml
+	// one level below them. fsd recurses as new directories appear, so site
+	// additions and removals need no dynamic watch management.
+	w, err := fsd.New(
+		fsd.WithBaseDir(d.cfg.SitesDir),
+		fsd.WithPaths("*", "**/"+constants.MetadataFile),
+	)
 	if err != nil {
 		return nil, err
 	}
 
-	// Watch the parent directory; metadata.yml lives one level deep
-	// (~/.config/srv/sites/<name>/metadata.yml) so events surface as
-	// changes to <name>/. Recursive watching is platform-specific, so we
-	// add each existing site subdirectory plus the parent (to catch new
-	// sites being added at runtime).
-	if err := w.Add(d.cfg.SitesDir); err != nil {
-		_ = w.Close()
-		return nil, err
-	}
-
 	state := &watchState{timers: make(map[string]*time.Timer)}
-	if err := state.addExistingSites(w, d.cfg.SitesDir); err != nil {
+	if err := state.addExistingSites(d.cfg.SitesDir); err != nil {
 		d.log("Warning: failed to seed metadata watcher: %v", err)
 	}
 	d.log("Metadata watcher started (watching %d site dirs)", state.count)
@@ -63,10 +60,10 @@ func (d *Daemon) startMetadataWatcher() (*fsnotify.Watcher, error) {
 	return w, nil
 }
 
-// addExistingSites adds each existing site config dir to the watcher so
-// subsequent metadata.yml writes are surfaced. New sites added later are
-// picked up when a Create event lands on the parent SitesDir.
-func (s *watchState) addExistingSites(w *fsnotify.Watcher, sitesDir string) error {
+// addExistingSites counts each existing site config dir so the watcher's log
+// and forgetSite bookkeeping reflect the starting set. New sites added later
+// are counted when their Create event lands under SitesDir.
+func (s *watchState) addExistingSites(sitesDir string) error {
 	entries, err := readDirSafe(sitesDir)
 	if err != nil {
 		return err
@@ -75,15 +72,13 @@ func (s *watchState) addExistingSites(w *fsnotify.Watcher, sitesDir string) erro
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), "_") {
 			continue
 		}
-		if err := w.Add(filepath.Join(sitesDir, entry.Name())); err == nil {
-			s.count++
-		}
+		s.count++
 	}
 	return nil
 }
 
-// watchLoop drains fsnotify events and dispatches debounced reloads.
-func (d *Daemon) watchLoop(w *fsnotify.Watcher, state *watchState) {
+// watchLoop drains fsd events and dispatches debounced reloads.
+func (d *Daemon) watchLoop(w *fsd.Watcher, state *watchState) {
 	defer func() { _ = w.Close() }()
 
 	for {
@@ -93,30 +88,30 @@ func (d *Daemon) watchLoop(w *fsnotify.Watcher, state *watchState) {
 			// reload (and a compose up) after shutdown has unwound the daemon.
 			state.stopAllTimers()
 			return
-		case err, ok := <-w.Errors:
+		case err, ok := <-w.Errors():
 			if !ok {
 				return
 			}
 			d.log("Watcher error: %v", err)
-		case event, ok := <-w.Events:
+		case event, ok := <-w.Events():
 			if !ok {
 				return
 			}
-			d.handleWatchEvent(w, state, event)
+			d.handleWatchEvent(state, event)
 		}
 	}
 }
 
-// handleWatchEvent processes a single fsnotify event.
-func (d *Daemon) handleWatchEvent(w *fsnotify.Watcher, state *watchState, event fsnotify.Event) {
-	// A new site directory was created under SitesDir: watch it.
-	if event.Op&fsnotify.Create != 0 && isDirectChild(d.cfg.SitesDir, event.Name) {
-		if !strings.HasPrefix(filepath.Base(event.Name), "_") {
-			if err := w.Add(event.Name); err == nil {
-				state.mu.Lock()
-				state.count++
-				state.mu.Unlock()
-			}
+// handleWatchEvent processes a single fsd event.
+func (d *Daemon) handleWatchEvent(state *watchState, event fsd.Event) {
+	// A new site directory was created under SitesDir: count it and refresh
+	// derived state. fsd already watches newly created directories
+	// recursively, so no Add is needed.
+	if event.Kind == fsd.Create && event.IsDir && isDirectChild(d.cfg.SitesDir, event.Path) {
+		if !strings.HasPrefix(filepath.Base(event.Path), "_") {
+			state.mu.Lock()
+			state.count++
+			state.mu.Unlock()
 			// A metadata.yml written before the watch above existed produced
 			// no event; apply the new site to every derived table now so its
 			// containers are known AND its daemon-served static host entry is
@@ -130,27 +125,23 @@ func (d *Daemon) handleWatchEvent(w *fsnotify.Watcher, state *watchState, event 
 		return
 	}
 
-	// A site directory was removed: drop its watch and per-site debounce/reload
-	// state so the watcher does not leak inotify descriptors and the reloadMu
-	// map does not grow without bound as sites churn. The static server's host
-	// table is refreshed too so a removed site stops being served immediately.
-	if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 && isDirectChild(d.cfg.SitesDir, event.Name) {
-		_ = w.Remove(event.Name)
-		state.forgetSite(filepath.Base(event.Name))
-		d.refreshAfterMetadataChange()
+	// A site directory was removed: drop its per-site debounce/reload state so
+	// the reloadMu map does not grow without bound as sites churn. The static
+	// server's host table is refreshed too so a removed site stops being served
+	// immediately.
+	if event.Kind == fsd.Delete && event.IsDir && isDirectChild(d.cfg.SitesDir, event.Path) {
+		if !strings.HasPrefix(filepath.Base(event.Path), "_") {
+			state.forgetSite(filepath.Base(event.Path))
+			d.refreshAfterMetadataChange()
+		}
 		return
 	}
 
 	// Only act on metadata.yml events.
-	if filepath.Base(event.Name) != constants.MetadataFile {
+	if filepath.Base(event.Path) != constants.MetadataFile {
 		return
 	}
-	// Ignore Chmod-only events; they fire on touch / permission edits and
-	// would otherwise reload on every save attempt that didn't change content.
-	if event.Op == fsnotify.Chmod {
-		return
-	}
-	siteName := filepath.Base(filepath.Dir(event.Name))
+	siteName := filepath.Base(filepath.Dir(event.Path))
 	if siteName == "" || strings.HasPrefix(siteName, "_") {
 		return
 	}

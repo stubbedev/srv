@@ -8,14 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
+	"github.com/stubbedev/fsd"
 )
 
-// fakeWatcher replaces fsnotify for Watch-level tests: the first Add is
+// fakeWatcher replaces fsd for Watch-level tests: the first Add is
 // signalled, every Add is recorded, and a test decides exactly which events
 // arrive and when — nothing here waits on platform event latency.
 type fakeWatcher struct {
-	events chan fsnotify.Event
+	events chan fsd.Event
 	errors chan error
 
 	mu          sync.Mutex
@@ -26,23 +26,23 @@ type fakeWatcher struct {
 
 func newFakeWatcher() *fakeWatcher {
 	return &fakeWatcher{
-		events:      make(chan fsnotify.Event),
+		events:      make(chan fsd.Event),
 		errors:      make(chan error),
 		addedSignal: make(chan struct{}),
 	}
 }
 
-func (w *fakeWatcher) Add(dir string) error {
+func (w *fakeWatcher) Add(dirs ...string) error {
 	w.mu.Lock()
-	w.added = append(w.added, dir)
+	w.added = append(w.added, dirs...)
 	w.mu.Unlock()
 	w.addOnce.Do(func() { close(w.addedSignal) })
 	return nil
 }
 
-func (w *fakeWatcher) Events() <-chan fsnotify.Event { return w.events }
-func (w *fakeWatcher) Errors() <-chan error          { return w.errors }
-func (w *fakeWatcher) Close() error                  { return nil }
+func (w *fakeWatcher) Events() <-chan fsd.Event { return w.events }
+func (w *fakeWatcher) Errors() <-chan error     { return w.errors }
+func (w *fakeWatcher) Close() error             { return nil }
 
 func (w *fakeWatcher) adds() []string {
 	w.mu.Lock()
@@ -99,16 +99,16 @@ func TestWatchWatchesZoneDirectoryAndFeedsEventsToLoop(t *testing.T) {
 	}
 
 	renameOver(t, hostsPath, "127.0.0.1 watched.test\n")
-	// A lone Remove for the zone file is kqueue's rename-over report; the
+	// A lone Delete for the zone file is kqueue's rename-over report; the
 	// loop must reload from on-disk state regardless of op or name.
-	fw.events <- fsnotify.Event{Name: hostsPath, Op: fsnotify.Remove}
+	fw.events <- fsd.Event{Path: hostsPath, Kind: fsd.Delete}
 	waitFor(t, "watcher event never reloaded the zone file", func() bool { return hasExact(s, "watched.test.") })
 }
 
 // loopServer builds a Server over two temp zone files and runs watchLoop on
 // synthetic channels, so a test decides exactly which events arrive — the
 // point being that the loop must not depend on which ones a backend sends.
-func loopServer(t *testing.T, hosts string) (s *Server, hostsPath string, events chan fsnotify.Event) {
+func loopServer(t *testing.T, hosts string) (s *Server, hostsPath string, events chan fsd.Event) {
 	t.Helper()
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "dnsmasq.conf")
@@ -123,7 +123,7 @@ func loopServer(t *testing.T, hosts string) (s *Server, hostsPath string, events
 	if err != nil {
 		t.Fatal(err)
 	}
-	events = make(chan fsnotify.Event)
+	events = make(chan fsd.Event)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -167,13 +167,13 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// Regression for #11: on kqueue a rename-over can arrive as a lone Remove for
+// Regression for #11: on kqueue a rename-over can arrive as a lone Delete for
 // the zone file, with no Create. That must still reload.
-func TestWatchLoopReloadsOnRemoveOnlyRenameOver(t *testing.T) {
+func TestWatchLoopReloadsOnDeleteOnlyRenameOver(t *testing.T) {
 	s, hostsPath, events := loopServer(t, "")
 	renameOver(t, hostsPath, "127.0.0.1 watched.test\n")
-	events <- fsnotify.Event{Name: hostsPath, Op: fsnotify.Remove}
-	waitFor(t, "rename-over reported as Remove was never reloaded", func() bool { return hasExact(s, "watched.test.") })
+	events <- fsd.Event{Path: hostsPath, Kind: fsd.Delete}
+	waitFor(t, "rename-over reported as Delete was never reloaded", func() bool { return hasExact(s, "watched.test.") })
 }
 
 // The event's name is not trusted either: any event in a watched directory
@@ -181,7 +181,7 @@ func TestWatchLoopReloadsOnRemoveOnlyRenameOver(t *testing.T) {
 func TestWatchLoopReloadsOnEventForOtherName(t *testing.T) {
 	s, hostsPath, events := loopServer(t, "")
 	renameOver(t, hostsPath, "127.0.0.1 watched.test\n")
-	events <- fsnotify.Event{Name: hostsPath + ".tmp", Op: fsnotify.Rename}
+	events <- fsd.Event{Path: hostsPath + ".tmp", Kind: fsd.Delete}
 	waitFor(t, "rename-over was never reloaded", func() bool { return hasExact(s, "watched.test.") })
 }
 
@@ -194,7 +194,7 @@ func TestWatchLoopDropsDeletedFile(t *testing.T) {
 	if err := os.Remove(hostsPath); err != nil {
 		t.Fatal(err)
 	}
-	events <- fsnotify.Event{Name: hostsPath, Op: fsnotify.Remove}
+	events <- fsd.Event{Path: hostsPath, Kind: fsd.Delete}
 	waitFor(t, "deleted zone file's records still served", func() bool { return !hasExact(s, "gone.test.") })
 }
 
@@ -204,9 +204,9 @@ func TestWatchLoopSkipsReloadWhenUnchanged(t *testing.T) {
 	s, hostsPath, events := loopServer(t, "127.0.0.1 keep.test\n")
 	// The unbuffered send returns once the loop is selecting, i.e. after its
 	// initial reload, so the snapshot read next is the one it must keep.
-	events <- fsnotify.Event{Name: filepath.Join(filepath.Dir(hostsPath), "unrelated"), Op: fsnotify.Create}
+	events <- fsd.Event{Path: filepath.Join(filepath.Dir(hostsPath), "unrelated"), Kind: fsd.Create}
 	before := s.fallback.Load()
-	events <- fsnotify.Event{Name: hostsPath, Op: fsnotify.Chmod}
+	events <- fsd.Event{Path: hostsPath, Kind: fsd.Modify}
 	time.Sleep(3 * reloadDebounce)
 	if s.fallback.Load() != before {
 		t.Error("zones reloaded although neither file changed")
@@ -242,7 +242,7 @@ func TestWatchLoopFollowsUplinkResolverChange(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Remove(s.uplinkPath) })
 	renameOver(t, s.uplinkPath, "nameserver 10.1.1.1\n")
-	events <- fsnotify.Event{Name: s.uplinkPath, Op: fsnotify.Create}
+	events <- fsd.Event{Path: s.uplinkPath, Kind: fsd.Create}
 	waitFor(t, "uplink change never re-targeted forwarding", func() bool {
 		ups := s.zones.Load().upstream
 		return len(ups) == 1 && ups[0].addr == "10.1.1.1:53"

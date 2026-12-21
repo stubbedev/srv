@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
+	"github.com/stubbedev/fsd"
 
 	"github.com/stubbedev/srv/internal/config"
 	"github.com/stubbedev/srv/internal/httpd"
@@ -27,13 +27,8 @@ func TestAddExistingSites(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Skip("fsnotify unavailable")
-	}
-	defer w.Close()
 	state := &watchState{timers: map[string]*time.Timer{}}
-	if err := state.addExistingSites(w, sitesDir); err != nil {
+	if err := state.addExistingSites(sitesDir); err != nil {
 		t.Fatal(err)
 	}
 	if state.count != 2 {
@@ -42,14 +37,9 @@ func TestAddExistingSites(t *testing.T) {
 }
 
 func TestAddExistingSitesMissing(t *testing.T) {
-	w, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Skip("fsnotify unavailable")
-	}
-	defer w.Close()
 	state := &watchState{timers: map[string]*time.Timer{}}
 	// readDirSafe returns nil for missing dir; addExistingSites should also be fine.
-	if err := state.addExistingSites(w, "/nonexistent-srv-watch"); err != nil {
+	if err := state.addExistingSites("/nonexistent-srv-watch"); err != nil {
 		t.Errorf("missing dir -> %v", err)
 	}
 }
@@ -68,7 +58,7 @@ func TestStartMetadataWatcher(t *testing.T) {
 	}
 	w, err := d.startMetadataWatcher()
 	if err != nil {
-		t.Skipf("fsnotify unavailable: %v", err)
+		t.Skipf("fsd unavailable: %v", err)
 	}
 	defer w.Close()
 	d.cancel()
@@ -86,7 +76,7 @@ func TestStartMetadataWatcherMissingSitesDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.cancel()
-	// Sites dir doesn't exist → watcher.Add fails.
+	// Sites dir doesn't exist → base dir stat fails.
 	if _, err := d.startMetadataWatcher(); err == nil {
 		t.Error("expected err when sites dir missing")
 	}
@@ -101,12 +91,6 @@ func TestHandleWatchEventNewSiteDir(t *testing.T) {
 	if err := os.MkdirAll(d.cfg.SitesDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	w, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Skip("fsnotify unavailable")
-	}
-	defer w.Close()
-	_ = w.Add(d.cfg.SitesDir)
 	state := &watchState{timers: map[string]*time.Timer{}}
 
 	// New site dir under SitesDir.
@@ -114,7 +98,7 @@ func TestHandleWatchEventNewSiteDir(t *testing.T) {
 	if err := os.MkdirAll(newDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	d.handleWatchEvent(w, state, fsnotify.Event{Name: newDir, Op: fsnotify.Create})
+	d.handleWatchEvent(state, fsd.Event{Path: newDir, Kind: fsd.Create, IsDir: true})
 	if state.count != 1 {
 		t.Errorf("expected count=1, got %d", state.count)
 	}
@@ -126,13 +110,8 @@ func TestHandleWatchEventUnderscoreDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.cancel()
-	w, _ := fsnotify.NewWatcher()
-	if w == nil {
-		t.Skip("fsnotify unavailable")
-	}
-	defer w.Close()
 	state := &watchState{timers: map[string]*time.Timer{}}
-	d.handleWatchEvent(w, state, fsnotify.Event{Name: filepath.Join(d.cfg.SitesDir, "_proxy"), Op: fsnotify.Create})
+	d.handleWatchEvent(state, fsd.Event{Path: filepath.Join(d.cfg.SitesDir, "_proxy"), Kind: fsd.Create, IsDir: true})
 	if state.count != 0 {
 		t.Error("underscore dir should not be watched")
 	}
@@ -144,14 +123,9 @@ func TestHandleWatchEventNonMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.cancel()
-	w, _ := fsnotify.NewWatcher()
-	if w == nil {
-		t.Skip("fsnotify unavailable")
-	}
-	defer w.Close()
 	state := &watchState{timers: map[string]*time.Timer{}}
 	// Non-metadata file change → no-op.
-	d.handleWatchEvent(w, state, fsnotify.Event{Name: "/srv/x/other.txt", Op: fsnotify.Write})
+	d.handleWatchEvent(state, fsd.Event{Path: "/srv/x/other.txt", Kind: fsd.Modify})
 }
 
 func TestReloadSiteMissing(t *testing.T) {
@@ -164,22 +138,6 @@ func TestReloadSiteMissing(t *testing.T) {
 	useTestLog(t, d, logPath)
 	state := &watchState{timers: map[string]*time.Timer{}}
 	d.reloadSite(state, "ghost")
-}
-
-func TestHandleWatchEventChmodIgnored(t *testing.T) {
-	d, err := newDaemonForTest(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer d.cancel()
-	w, _ := fsnotify.NewWatcher()
-	if w == nil {
-		t.Skip("fsnotify unavailable")
-	}
-	defer w.Close()
-	state := &watchState{timers: map[string]*time.Timer{}}
-	// Chmod-only event on metadata.yml → ignored.
-	d.handleWatchEvent(w, state, fsnotify.Event{Name: "/srv/x/metadata.yml", Op: fsnotify.Chmod})
 }
 
 // A Create event for a new site directory must refresh the static server's
@@ -212,15 +170,9 @@ func TestHandleWatchEventNewSiteDirRefreshesStaticHostTable(t *testing.T) {
 	t.Cleanup(srv.Shutdown)
 	d.static.Store(srv)
 
-	w, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Skip("fsnotify unavailable")
-	}
-	defer w.Close()
-	_ = w.Add(d.cfg.SitesDir)
 	state := &watchState{timers: map[string]*time.Timer{}}
 	newDir := filepath.Join(d.cfg.SitesDir, "news")
-	d.handleWatchEvent(w, state, fsnotify.Event{Name: newDir, Op: fsnotify.Create})
+	d.handleWatchEvent(state, fsd.Event{Path: newDir, Kind: fsd.Create, IsDir: true})
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "http://news.test/", nil)

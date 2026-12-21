@@ -215,7 +215,7 @@ func TestReloadPicksUpFileChanges(t *testing.T) {
 		if err := s.Reload(); err != nil {
 			t.Fatal(err)
 		}
-		// Direct Reload is deterministic; the fsnotify path is exercised by
+		// Direct Reload is deterministic; the fsd path is exercised by
 		// Watch's own test.
 		if resp := queryA(t, addr, "late.test."); len(resp.Answer) == 1 {
 			break
@@ -228,11 +228,11 @@ func TestReloadPicksUpFileChanges(t *testing.T) {
 }
 
 // TestWatchReloadsOnChange runs the real platform path end to end: a real
-// fsnotify watcher on the real directory, an atomic rename-over exactly
+// fsd watcher on the real directory, an atomic rename-over exactly
 // like fsutil.AtomicWriteFile, and the record served through the real
 // socket. The rename waits on a handshake with the watch loop (initial
 // sync done, poll ticker live), and the assertion deadline is derived from
-// the tightened stat-poll bound rather than fsnotify's delivery latency:
+// the tightened stat-poll bound rather than fsd's delivery latency:
 // whether the platform's event arrives early, late, or never, the poll
 // converges inside the bound the code owns.
 func TestWatchReloadsOnChange(t *testing.T) {

@@ -8,11 +8,12 @@
 package daemon
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
+	"github.com/stubbedev/fsd"
 
 	"github.com/stubbedev/srv/internal/constants"
 	"github.com/stubbedev/srv/internal/dnsd"
@@ -30,22 +31,22 @@ const dnsZoneDebounce = 200 * time.Millisecond
 // and DNS keeps serving the last snapshot over the file fallback, converging
 // on the next registry change or daemon restart.
 func (d *Daemon) startDNSZoneSource() {
-	w, err := fsnotify.NewWatcher()
+	var dirs []string
+	seen := map[string]bool{}
+	for _, dir := range []string{d.cfg.TraefikDir, d.cfg.TraefikConfDir(), d.cfg.Root} {
+		if dir == "" || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		dirs = append(dirs, dir)
+	}
+	w, err := fsd.New(
+		fsd.WithPaths(dirs...),
+		fsd.WithFilter(func(ev fsd.Event) bool { return isDNSInput(ev.Path) }),
+	)
 	if err != nil {
 		d.log("DNS zone source unavailable (file changes apply on restart): %v", err)
 		return
-	}
-	dirs := map[string]bool{}
-	for _, dir := range []string{d.cfg.TraefikDir, d.cfg.TraefikConfDir(), d.cfg.Root} {
-		if dir == "" {
-			continue
-		}
-		dirs[dir] = true
-	}
-	for dir := range dirs {
-		if err := w.Add(dir); err != nil {
-			d.log("DNS zone source: watch %s: %v", dir, err)
-		}
 	}
 	d.background.Go(func() { d.dnsZoneLoop(w) })
 }
@@ -68,7 +69,7 @@ func isDNSInput(path string) bool {
 
 // dnsZoneLoop drains watcher events and rebuilds the zone snapshot,
 // debounced, until the daemon context is done.
-func (d *Daemon) dnsZoneLoop(w *fsnotify.Watcher) {
+func (d *Daemon) dnsZoneLoop(w *fsd.Watcher) {
 	defer func() { _ = w.Close() }()
 
 	debounce := time.NewTimer(dnsZoneDebounce)
@@ -76,26 +77,31 @@ func (d *Daemon) dnsZoneLoop(w *fsnotify.Watcher) {
 		<-debounce.C
 	}
 	pending := false
+	markPending := func() {
+		if !pending {
+			pending = true
+			debounce.Reset(dnsZoneDebounce)
+		}
+	}
 	for {
 		select {
 		case <-d.ctx.Done():
 			return
-		case event, ok := <-w.Events:
+		case _, ok := <-w.Events():
 			if !ok {
 				return
 			}
-			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Rename|fsnotify.Remove) == 0 || !isDNSInput(event.Name) {
-				continue
-			}
-			if !pending {
-				pending = true
-				debounce.Reset(dnsZoneDebounce)
-			}
-		case err, ok := <-w.Errors:
+			markPending()
+		case err, ok := <-w.Errors():
 			if !ok {
 				return
 			}
 			d.log("DNS zone source: watch error: %v", err)
+			if errors.Is(err, fsd.ErrOverflow) {
+				// The kernel queue overflowed and may have dropped the change;
+				// rebuild all inputs so the snapshot still converges.
+				markPending()
+			}
 		case <-debounce.C:
 			if pending {
 				pending = false

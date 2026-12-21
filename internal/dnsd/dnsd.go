@@ -22,7 +22,7 @@
 // built from the structured config — the site yaml data and the local-domains
 // registry — that the daemon pushes in-process via SetZones, so a
 // registration answers without waiting for a file render. The fallback layer
-// is the two generated files, parsed on start, on change (fsnotify,
+// is the two generated files, parsed on start, on change (fsd,
 // debounced) and on SIGHUP; it keeps the escape hatch of hand-written
 // entries during debugging working. Queries consult the primary layer first
 // and fall through to file entries the structured config does not know.
@@ -46,8 +46,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
 	miekg "github.com/miekg/dns"
+	"github.com/stubbedev/fsd"
 
 	"github.com/stubbedev/srv/internal/constants"
 	"github.com/stubbedev/srv/internal/domain"
@@ -74,11 +74,11 @@ const forwardBudget = 2 * time.Second
 const shutdownGrace = 2 * time.Second
 
 // reloadDebounce coalesces the event burst an atomic rename produces
-// (CREATE + RENAME + CHMOD on both files) into one reload.
+// (delete + create on both files) into one reload.
 const reloadDebounce = 250 * time.Millisecond
 
 // pollInterval is how often Watch re-stats the zone files as a safety net
-// for change events the platform never delivered. fsnotify is the primary
+// for change events the platform never delivered. fsd is the primary
 // signal, so the net is coarse: a resident daemon should not wake every
 // second to stat files that almost never change. After a watcher error the
 // events can no longer be trusted, and Watch drops to pollIntervalDegraded.
@@ -87,21 +87,14 @@ const (
 	pollIntervalDegraded = time.Second
 )
 
-// fileWatcher is the fsnotify surface Watch depends on. Tests substitute a
+// fileWatcher is the fsd surface Watch depends on. Tests substitute a
 // synchronous fake so platform event latency never decides a test outcome.
 type fileWatcher interface {
-	Add(dir string) error
-	Events() <-chan fsnotify.Event
+	Add(patterns ...string) error
+	Events() <-chan fsd.Event
 	Errors() <-chan error
 	Close() error
 }
-
-// fsnotifyWatcher adapts *fsnotify.Watcher, whose Events and Errors are
-// channels rather than methods, to fileWatcher.
-type fsnotifyWatcher struct{ *fsnotify.Watcher }
-
-func (w fsnotifyWatcher) Events() <-chan fsnotify.Event { return w.Watcher.Events }
-func (w fsnotifyWatcher) Errors() <-chan error          { return w.Watcher.Errors }
 
 // ZoneSnapshot is one immutable set of zones. The handler reads the combined
 // snapshot through an atomic pointer: SetZones and Reload swap the pointer,
@@ -249,11 +242,7 @@ func New(bindAddr string, port int, confPath, hostsPath string) (*Server, error)
 		cancel:     cancel,
 		done:       make(chan struct{}),
 		newFileWatcher: func() (fileWatcher, error) {
-			w, err := fsnotify.NewWatcher()
-			if err != nil {
-				return nil, err
-			}
-			return fsnotifyWatcher{w}, nil
+			return fsd.New()
 		},
 		pollEvery: pollInterval,
 		loopReady: make(chan struct{}),
@@ -384,20 +373,18 @@ func (s *Server) Watch() error {
 	// Atomic writes replace the file, so watch the directories, not the
 	// files: watching an inode that gets renamed away watches nothing.
 	confDir, hostsDir := filepath.Dir(s.confPath), filepath.Dir(s.hostsPath)
-	if err := watcher.Add(confDir); err != nil {
-		return fmt.Errorf("watch %s: %w", confDir, err)
-	}
+	dirs := []string{confDir}
 	if hostsDir != confDir {
-		if err := watcher.Add(hostsDir); err != nil {
-			return fmt.Errorf("watch %s: %w", hostsDir, err)
-		}
+		dirs = append(dirs, hostsDir)
 	}
 	// The uplink file only exists on systemd-resolved hosts; elsewhere the
-	// default upstreams never change and there is nothing to watch.
+	// default upstreams never change. fsd still accepts the missing path and
+	// starts watching it if it appears later.
 	if uplinkDir := filepath.Dir(s.uplinkPath); uplinkDir != confDir && uplinkDir != hostsDir {
-		if err := watcher.Add(uplinkDir); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("watch %s: %w", uplinkDir, err)
-		}
+		dirs = append(dirs, uplinkDir)
+	}
+	if err := watcher.Add(dirs...); err != nil {
+		return fmt.Errorf("watch DNS inputs: %w", err)
 	}
 	return s.watchLoop(watcher.Events(), watcher.Errors())
 }
@@ -438,14 +425,14 @@ func (s *Server) Reload() error {
 //
 // An event is only a hint that something in a watched directory moved; which
 // ops a backend reports for an atomic rename-over is not dependable. kqueue
-// (macOS, BSD) reports the replaced file as Remove and emits the matching
+// (macOS, BSD) reports the replaced file as Delete and emits the matching
 // Create only when its directory rescan happens to run after the file's
-// delete note, so a filter on Create/Write/Rename missed the rewrite
+// delete note, so a filter on Create/Modify missed the rewrite
 // intermittently. Every event therefore just schedules a debounced stat of
 // both files, and the files reload only when a stamp actually differs: the
 // on-disk state decides, never the event type or name. Unrelated churn in
 // the directories costs two stats per debounce window and no reload.
-func (s *Server) watchLoop(events <-chan fsnotify.Event, errs <-chan error) error {
+func (s *Server) watchLoop(events <-chan fsd.Event, errs <-chan error) error {
 	// Stat before reading: a write landing between the two then leaves a
 	// stale stamp that the next check catches, rather than a fresh stamp
 	// over stale zones.
