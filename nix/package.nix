@@ -27,8 +27,8 @@
             );
           };
 
-          # go-sum: de78aeac7349521cf6ae6118622e3a01e3a04f79732327eee7081166c41731d9
-          vendorHash = "sha256-ck5aP7sIDTzT2iBq8bXEf7h2JpM9y47AEEEgqihO7xo=";
+          # go-sum: a2699dcfc31b869573c70cad3638f1e0af03d83b480a45eb95b558ffa8c703fc
+          vendorHash = "sha256-Xo3VuEjCoafR2GesXI+Ds8yezfxfUpKAHDvc3w+hzVk=";
 
           # The build sandbox is isolated (no network, no sudo, no host
           # services), so the check phase may run the suite there
