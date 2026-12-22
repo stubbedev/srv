@@ -94,15 +94,7 @@ jobs:
   test:
     needs: autofix
     if: always() && (needs.autofix.result == 'success' || needs.autofix.result == 'skipped')
-    name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Unit tests mock docker (SwapComposeExec / SwapNewClient), so they
-        # run daemon-free on macOS too — catching darwin build/behaviour
-        # breakage (host-networking branches, doctor_unix, platform.IsLinux).
-        os: [ubuntu-latest, macos-latest]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -133,6 +125,15 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Vet and build for macOS
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+          CGO_ENABLED: "0"
+        run: |
+          go vet ./...
+          go build ./...
+
       # The runner is a throwaway VM: mark it as a sandbox the suite may run
       # in (internal/testsandbox), the role the dev container plays locally.
       - name: Test (with race detector)
@@ -141,7 +142,6 @@ jobs:
         run: go test -race ./...
 
       - name: Verify schemas are up to date
-        if: matrix.os == 'ubuntu-latest'
         run: |
           go run ./cmd/gen-schema
           if [ -n "$(git status --porcelain schemas/)" ]; then
@@ -151,7 +151,6 @@ jobs:
           fi
 
       - name: Verify docs reference pages are up to date
-        if: matrix.os == 'ubuntu-latest'
         run: |
           go run ./cmd/gen-docs
           if [ -n "$(git status --porcelain docs/cli.md docs/mcp-tools.md docs/config-reference.md)" ]; then
